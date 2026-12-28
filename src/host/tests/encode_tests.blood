@@ -146,6 +146,33 @@ priv fn encode_test_clip(
     try { enc.close()?; true } catch { Error { .. } => false }
 }
 
+test "encode: trimmed and automated WAV uses one premix for a cropped movie and cleans it up" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, Host } {
+        let spec = CanvasSpec { width_px: EvenPx(64u32), height_px: EvenPx(64u32), ..CanvasSpec.hd1080p60() }
+        let wav = "target/edited-source.wav"
+        let movie = "target/edited-clip.mp4"
+        let mix = "$movie.bloodshot-tmp.mp4.mix.wav"
+        defer { std.sys.Fs.remove(wav) ?? (); std.sys.Fs.remove(movie) ?? () }
+        write_wav_i16(wav, synthesize_sine_stereo(48000u32, 0.35, 440.0, 0.25))?
+        let clip = AudioClip {
+            in_ns: ms(50), out_ns: .Some(ms(300)), fade_in_ms: 5.0
+            gain_points: [GainPoint { at_ns: ms(150), db: -6.0 }]
+            ..AudioClip.single(wav)
+        }
+        let frame = std.buf.filled<u8>(spec.frame_bytes(), 0u8)
+        for backend in [Backend.Ffmpeg, Backend.AvFoundation] {
+            if backend is Backend.AvFoundation && std.os.target_os() != 1u8 { continue }
+            let opts = RenderOptions { format: Format.Mp4H264, backend, audio_skip_ns: ms(100) }
+            let enc = Encoder.open(movie, spec, [clip.clone()], opts)?
+            enc.abort()
+            assert !std.sys.Fs.exists(mix)?
+            assert encode_test_clip(movie, [clip.clone()], std.buf.slice<u8>(frame, 0, spec.frame_bytes()), EncClipJob { spec, opts, frames: 6 })
+            assert !std.sys.Fs.exists(mix)?
+            std.sys.Fs.remove(movie)?
+        }
+    }
+}
+
 test "bloodshot.time-encode-blur: platform encoder encodes H264/HEVC/ProRes4444 with multi-WAV mix and audio_skip_ns" {
     provide { std.sys.SystemFs, std.sys.SystemProcess, Host } {
         std.sys.Fs.make_dir_all("target") ?? ()

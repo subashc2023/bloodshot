@@ -17,6 +17,39 @@ At 60 fps and 48 kHz, f90 starts at sample **72,000 per channel**. A recording w
 | Bowed, sung or struck phrase | [Ensemble](../../../src/audio/ensemble.blood): `bow`, `sing`, `brass`, `drum`, `bronze` | Give resonance time to leave before the cut. |
 | Picture follows music | [detect_beats](../../../src/audio/audio_analysis_beats.blood), [envelope or Timeline.convert_audio_to_keyframes](../../../src/audio/audio_analysis_levels.blood), [AudioSpectrum](../../../src/audio/audio_analysis.blood) | Build once and read by time. Use a brief attack and a slower release to avoid chatter. |
 
+## Trim and automate a recorded cue
+
+Use `start_ns` to place a cue on the film timeline. Select a half-open source interval with
+`src_in_ns` and `src_out_ns`. Omit the end to play through the end of the WAV. The edge fades
+follow the selected region, even when you render an excerpt.
+
+```blood
+let cue = bloodshot.AudioClip {
+    start_ns: bloodshot.ms(500)
+    src_in_ns: bloodshot.ms(250)
+    src_out_ns: .Some(bloodshot.ms(2750))
+    fade_in_ns: bloodshot.ms(5)
+    fade_out_ns: bloodshot.ms(25)
+    gain_keys: [
+        bloodshot.GainKey { at_ns: bloodshot.ms(800), gain_db: 0.0 },
+        bloodshot.GainKey { at_ns: bloodshot.ms(1100), gain_db: -4.0 },
+        bloodshot.GainKey { at_ns: bloodshot.ms(1600), gain_db: -4.0 },
+        bloodshot.GainKey { at_ns: bloodshot.ms(1900), gain_db: 0.0, ramp: .Linear }
+    ]
+    ..bloodshot.AudioClip.single("music.wav")
+}
+```
+
+Points use the trimmed cue's clock. Here the dip starts at 1.3 seconds in the film.
+Key gains add to the cue's `gain_db`. The destination key defaults to linear interpolation
+in decibels. Select `.Cosine` for a raised cosine in amplitude, `.Linear` for a linear
+amplitude ramp or `.Hold` for a step. Values hold outside the first and last keys.
+When any cue uses these edits, supply WAVs for the whole mix.
+
+Older films may still use `in_ns`, `out_ns`, `fade_in_ms`, `fade_out_ms` and
+`gain_points`. These points default to cosine ramps and must be distinct and increasing
+on the 48 kHz grid. Use only one spelling for each control on a cue.
+
 ## Write a bar
 
 The pinned `pkg/audio/score/` package has sequencers, racks and offline bounces. This four-beat phrase leaves the last beat open for the relay hit. Build it once in the constructor.

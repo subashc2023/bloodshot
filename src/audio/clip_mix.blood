@@ -12,12 +12,13 @@ priv const MAX_CLIP_GAIN_DB: f64 = 400.0
 priv struct OrderedGainKey {
     priv at_ns: u64
     priv order: u64
+    priv ramp: GainShape
     priv gain_db: f32
 }
 
 /// True when `clip` requests source trimming, edge fades, or gain automation.
 priv fn AudioClip.is_shaped(clip: AudioClip) -> bool {
-    clip.src_in_ns > 0u64
+    clip.uses_gain_points() || clip.src_in_ns > 0u64
         || clip.src_out_ns is .Some(_)
         || clip.fade_in_ns > 0u64
         || clip.fade_out_ns > 0u64
@@ -90,7 +91,7 @@ priv fn sort_gain_keys(keys: [GainKey]) -> Option<Vec<OrderedGainKey>> {
     for i in 0..keys.len {
         let k = keys[i]
         if !std.f32.is_finite(k.gain_db) { return .None }
-        out.push(OrderedGainKey { at_ns: k.at_ns, order: i, gain_db: k.gain_db })
+        out.push(OrderedGainKey { at_ns: k.at_ns, order: i, gain_db: k.gain_db, ramp: k.ramp })
     }
     out.sort_by { a: OrderedGainKey, b: OrderedGainKey =>
         if a.at_ns < b.at_ns {
@@ -108,11 +109,11 @@ priv fn sort_gain_keys(keys: [GainKey]) -> Option<Vec<OrderedGainKey>> {
     .Some(move out)
 }
 
-/// Evaluates stably sorted, non-empty `keys` at cue-relative `t_ns` (linear in
-/// dB, holding the first key before `keys[0]` and the last key after `keys[n-1]`,
-/// stepping cleanly to the later key on duplicate `at_ns`). Advances `cursor`
+/// Evaluate the linear gain at cue-relative time with the destination key’s curve,
+/// holding the first key before `keys[0]` and the last key after `keys[n-1]`,
+/// stepping cleanly to the later key on duplicate `at_ns`. Advances `cursor`
 /// monotonically for non-decreasing `t_ns`.
-priv fn eval_gain_keys_db(keys: [OrderedGainKey], t_ns: f64, mut cursor: u64) -> f64 {
+priv fn gain_at(keys: [OrderedGainKey], base: f64, t_ns: f64, mut cursor: u64) -> f64 {
     let n = keys.len
     while cursor + 1u64 < n && keys[cursor + 1u64].at_ns.to_f64() <= t_ns {
         cursor += 1u64
@@ -120,20 +121,25 @@ priv fn eval_gain_keys_db(keys: [OrderedGainKey], t_ns: f64, mut cursor: u64) ->
     let k0 = keys[cursor]
     let t0 = k0.at_ns.to_f64()
     if t_ns < t0 || cursor + 1u64 >= n {
-        return k0.gain_db.to_f64()
+        return combined_gain_linear(base, k0.gain_db.to_f64())
     }
     let k1 = keys[cursor + 1u64]
     if k1.at_ns <= k0.at_ns {
-        return k1.gain_db.to_f64()
+        return combined_gain_linear(base, k1.gain_db.to_f64())
     }
     let span = (k1.at_ns - k0.at_ns).to_f64()
     if !(span > 0.0) || !std.f64.is_finite(span) {
-        return k1.gain_db.to_f64()
+        return combined_gain_linear(base, k1.gain_db.to_f64())
     }
     let u = audio.clamp_f64((t_ns - t0) / span, 0.0, 1.0)
     let g0 = k0.gain_db.to_f64()
     let g1 = k1.gain_db.to_f64()
-    g0 + (g1 - g0) * u
+    if k1.ramp is .Decibels { return combined_gain_linear(base, g0 + (g1 - g0) * u) }
+    let left = combined_gain_linear(base, g0)
+    if k1.ramp is .Hold { return left }
+    let right = combined_gain_linear(base, g1)
+    let weight = if k1.ramp is .Cosine { 0.5 - 0.5 * std.f64.cos(std.f64.PI * u) } else { u }
+    left + (right - left) * weight
 }
 
 @inline
@@ -216,7 +222,7 @@ priv fn mix_clip_into_window(
     for i in i_start..i_end {
         let gain = if has_keys {
             let t_ns = i.to_f64() * 1_000_000_000.0 / sr_f
-            combined_gain_linear(base_db, eval_gain_keys_db(keys_view, t_ns, mut cursor))
+            gain_at(keys_view, base_db, t_ns, mut cursor)
         } else {
             static_gain
         }

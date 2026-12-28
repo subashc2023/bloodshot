@@ -14,6 +14,8 @@ namespace bloodshot
 pub struct GainKey {
     pub at_ns: u64
     pub gain_db: f32 = 0.0
+    /// The destination key controls interpolation from the preceding key.
+    pub ramp: GainShape = .Decibels
 }
 
 /// One audio clip placed on the timeline (path to a WAV file, start time, static gain in dB,
@@ -34,9 +36,16 @@ pub struct AudioClip {
     pub fade_in_ns: u64 = 0
     /// Raised-cosine fade-out duration in nanoseconds at the end of the selected region.
     pub fade_out_ns: u64 = 0
-    /// Cue-relative additive dB gain keyframes, linearly interpolated in dB (stably sorted by
+    /// Cue-relative additive dB gain keyframes, by default interpolated in dB (stably sorted by
     /// `at_ns`, holding endpoints and stepping to the later key on duplicate timestamps).
     pub gain_keys: Vec<GainKey> = []
+    /// Earlier authored films use source timestamps, millisecond fades and amplitude points.
+    /// The file adapter resolves these fields once, before windowed mixing.
+    pub in_ns: u64 = 0
+    pub out_ns: Option<u64> = .None
+    pub fade_in_ms: f32 = 0.0
+    pub fade_out_ms: f32 = 0.0
+    pub gain_points: Vec<GainPoint> = []
 }
 
 /// Convenience constructor for a single mastered audio clip starting at 0 ns, 0 dB gain.

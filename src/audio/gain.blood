@@ -1,0 +1,98 @@
+/// Curves for the windowed WAV mixer. Native keys interpolate in dB by default.
+/// The original point syntax defaults to a raised cosine in linear amplitude.
+namespace bloodshot
+
+@derive(Copy, Eq, Show)
+pub enum GainShape { Decibels, Linear, Cosine, Hold }
+
+@derive(Copy, Eq, Show)
+pub struct GainPoint {
+    pub at_ns: u64
+    pub db: f32
+    pub ramp: GainShape = .Cosine
+}
+
+pub fn AudioClip.uses_gain_points(c: AudioClip) -> bool {
+    !c.gain_points.is_empty() || c.in_ns != 0 || c.out_ns.is_some() || c.fade_in_ms != 0.0 || c.fade_out_ms != 0.0
+}
+
+/// Normalize the original cue fields before using the same resampler, fades,
+/// excerpt clock and gain evaluator as native keys. Reject ambiguous inputs.
+priv fn resolve_gain_points(c: AudioClip, src: audio.Buffer) -> AudioClip fails { Error } {
+    if (c.in_ns != 0 && c.src_in_ns != 0) || (c.out_ns.is_some() && c.src_out_ns.is_some())
+        || (c.fade_in_ms != 0.0 && c.fade_in_ns != 0) || (c.fade_out_ms != 0.0 && c.fade_out_ns != 0)
+        || (!c.gain_points.is_empty() && !c.gain_keys.is_empty()) {
+        fail err(ErrorKind.Audio, "conflicting clip controls for '${c.path}'")
+    }
+    if !std.f32.is_finite(c.gain_db) || !std.f32.is_finite(c.fade_in_ms) || !std.f32.is_finite(c.fade_out_ms)
+        || c.fade_in_ms < 0.0 || c.fade_out_ms < 0.0 {
+        fail err(ErrorKind.Audio, "invalid gain or fade for '${c.path}'")
+    }
+    let cue = AudioClip {
+        src_in_ns: if c.in_ns > 0 { c.in_ns } else { c.src_in_ns }
+        src_out_ns: if c.out_ns.is_some() { c.out_ns } else { c.src_out_ns }
+        fade_in_ns: if c.fade_in_ms > 0.0 { audio_f64_to_u64_sat(c.fade_in_ms.to_f64() * 1.0e6 + 0.5) } else { c.fade_in_ns }
+        fade_out_ns: if c.fade_out_ms > 0.0 { audio_f64_to_u64_sat(c.fade_out_ms.to_f64() * 1.0e6 + 0.5) } else { c.fade_out_ns }
+        in_ns: 0, out_ns: .None, fade_in_ms: 0.0, fade_out_ms: 0.0, gain_points: []
+        ..c.clone()
+    }
+    let span = resolve_clip_region(cue, audio.SR, src)
+    if span.first >= span.end || (cue.src_out_ns is .Some(end) && audio.ns_to_frame(end, span.src_sr) > src.frames()) {
+        fail err(ErrorKind.Audio, "invalid source interval for '${c.path}'")
+    }
+    let length = audio.resampled_frames(span.end - span.first, span.src_sr, audio.SR)
+    let previous: Option<u64> = .None
+    for point in c.gain_points {
+        let pos = audio.ns_to_frame(point.at_ns, audio.SR)
+        if !std.f32.is_finite(point.db) || pos > length || (previous is .Some(last) && last >= pos) {
+            fail err(ErrorKind.Audio, "gain points for '${c.path}' must be finite, in range and increasing at 48 kHz")
+        }
+        // Round down after snapping to the sample grid. Rounding up by a fraction
+        // of a nanosecond would delay a Hold transition by one whole sample.
+        let at_ns = (pos.to_f64() * 1.0e9 / audio.SR.to_f64()).to_u64()
+        cue.gain_keys.push(GainKey { at_ns, gain_db: point.db, ramp: point.ramp })
+        previous = .Some(pos)
+    }
+    move cue
+}
+
+test "gain points: amplitude ramps, holds and cropped playback through the windowed mixer" {
+    let src = audio.Buffer { sample_rate: 24000u32, samples: Vec.filled(4800, 0.5f32) }
+    let c = AudioClip {
+        start_ns: ms(10), in_ns: ms(20), out_ns: .Some(ms(70))
+        gain_points: [
+            GainPoint { at_ns: ms(5), db: 0.0 },
+            GainPoint { at_ns: ms(25), db: -6.0206, ramp: .Linear },
+            GainPoint { at_ns: ms(35), db: 0.0, ramp: .Hold },
+            GainPoint { at_ns: ms(45), db: -6.0206 }
+        ]
+        ..AudioClip.single("example")
+    }
+    let cue = resolve_gain_points(c, src)?
+    let mixed = Vec.filled<f32>(96 * 80, 0.125)
+    mix_clip_into_window(cue, mut mixed, audio.SR, src, 0)
+    assert mixed[959] == 0.125 && mixed[960] > 0.61
+    assert std.f32.abs(mixed[25 * 96 + 1] - 0.5) < 0.001
+    assert std.f32.abs(mixed[44 * 96] - 0.375) < 0.001
+    assert std.f32.abs(mixed[50 * 96] - 0.5) < 0.001
+    assert std.f32.abs(mixed[58 * 96] - 0.375) < 0.001 && mixed[60 * 96] == 0.125
+    let excerpt = Vec.filled<f32>(96 * 20, 0.125)
+    mix_clip_into_window(cue, mut excerpt, audio.SR, src, 39 * 48)
+    for i in 0..excerpt.len() { assert excerpt[i] == mixed[39 * 96 + i] }
+    let bad = AudioClip { gain_points: [GainPoint { at_ns: 1, db: 0.0 }, GainPoint { at_ns: 2, db: 0.0 }], ..c }
+    assert (try resolve_gain_points(bad, src)) is .Err(_)
+}
+
+test "gain points: a hold at a fractional nanosecond lands on the requested sample" {
+    let src = audio.Buffer { sample_rate: audio.SR, samples: Vec.filled(10, 0.5f32) }
+    let clip = AudioClip {
+        gain_points: [GainPoint { at_ns: 0, db: 0.0 }, GainPoint { at_ns: 41667, db: -120.0, ramp: .Hold }]
+        ..AudioClip.single("example")
+    }
+    let samples = Vec.filled<f32>(10, 0.0)
+    let cue = resolve_gain_points(clip, src)?
+    mix_clip_into_window(cue, mut samples, audio.SR, src, 0)
+    assert samples[2] == 0.5 && samples[4] == 0.0
+    let conflict = AudioClip { gain_keys: [GainKey { at_ns: 0 }], ..clip }
+    assert (try resolve_gain_points(conflict, src)) is .Err(_)
+}

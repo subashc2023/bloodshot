@@ -75,8 +75,12 @@ priv fn mix_delivery_window(
     }
     let samples: Vec<f32> = Vec.filled(2 * frames, 0.0)
     for i in 0..clips.len {
-        let clip = clips[i]
-        let src = read_wav(clip.path)?
+        let cue = clips[i]
+        let src = read_wav(cue.path)?
+        let resolved: Option<AudioClip> = if cue.uses_gain_points() {
+            .Some(resolve_gain_points(cue, src)?)
+        } else { .None }
+        let clip = if resolved is .Some(value) { value } else { cue }
         if limit is .None {
             let span = resolve_clip_region(clip, audio.SR, src)
             if span.end > span.first {
@@ -142,4 +146,24 @@ test "audio_files: encode_wav_i24 writes deterministic 24-bit stereo PCM and rou
 
     let bad = audio.Buffer { sample_rate: 48000u32, samples: [0.0f32 / 0.0f32, 0.0f32] }
     assert (try encode_wav_i24(bad)) is .Err(_)
+}
+
+test "audio_files: trims at source rate then fades and places at delivery rate" {
+    let path = "target/clip-selection.wav"
+    let src = audio.Buffer { sample_rate: 24000u32, samples: Vec.filled(4800, 0.5f32) }
+    provide { std.sys.SystemFs } {
+        write_wav_i16(path, src)?
+        let c = AudioClip { start_ns: ms(10), in_ns: ms(20), out_ns: .Some(ms(70)),
+            fade_in_ms: 5.0, fade_out_ms: 5.0, ..AudioClip.single(path) }
+        let mix = mix_delivery([c.clone()], .None)?
+        assert mix.frames() == 2880 && mix.samples[959] == 0.0
+        assert mix.samples[960] < 0.01 && mix.samples[2880] > 0.49 && mix.samples[5759] < 0.01
+        let bounded = mix_delivery([c.clone()], .Some(1920))?
+        assert bounded.frames() == 1920 && bounded.samples[3839] == mix.samples[3839]
+        let reversed_fade = AudioClip { fade_out_ms: -1.0, ..c.clone() }
+        assert (try mix_delivery([reversed_fade], .None)) is .Err(_)
+        let bad = AudioClip { in_ns: ms(80), ..c }
+        assert (try mix_delivery([bad], .None)) is .Err(_)
+        std.sys.Fs.remove(path) ?? ()
+    }
 }
