@@ -116,9 +116,27 @@ inline bool is_null_medium_raw(device const MapBank *bank, device const Object &
     return ext->medium_id > 0u;
 }
 #endif
+#if !MOVING
+// Reversing winding can change the hardware intersection distance by an ULP.
+// Prove geometric identity before treating a near hit as an exact tie. No
+// tolerance here: distinct surfaces keep even a one-ULP depth advantage.
+bool duplicate_face(Coverage c,device const Object &o,uint a,uint b) {
+    device const uint *ia=c.indices+o.span.z+3*a;
+    device const uint *ib=c.indices+o.span.z+3*b;
+    device const Vertex *v=c.vertices+o.span.x;
+    for (uint j=0;j<3;++j) {
+        float3 p=float3(v[ia[j]].p);
+        if (!all(p==float3(v[ib[0]].p)) && !all(p==float3(v[ib[1]].p)) &&
+            !all(p==float3(v[ib[2]].p))) return false;
+    }
+    return true;
+}
+
+#endif
+
 // Committing the closest hit can prune the other side of a shared edge.
 // Keep it in the payload instead. Only a farther hit shortens traversal.
-// The guard band is for pruning alone; even a one-ulp lead wins outright.
+// The guard band alone never resolves a tie between distinct surfaces.
 [[intersection(triangle, triangle_data, WORLD_TAGS)]]
 bool first_face(uint i [[instance_id]], uint p [[primitive_id]], float t [[distance]],
                 float2 uv [[barycentric_coord]], ray_data HitOrder &best [[payload]]) {
@@ -128,8 +146,13 @@ bool first_face(uint i [[instance_id]], uint p [[primitive_id]], float t [[dista
     uint id=best.nearest.instance_id;
     if (id!=~0u) {
         float d=best.nearest.distance;
-        if (t>d) return t-d>d*0x1p-18f;
-        if (t==d) {
+        bool tie = t == d;
+#if !MOVING
+        if (!tie && i == id && abs(t-d) <= d*0x1p-18f)
+            tie = duplicate_face(best.coverage, best.objects[i], p, best.nearest.primitive_id);
+#endif
+        if (!tie && t>d) return t-d>d*0x1p-18f;
+        if (tie) {
             // The light sampler permutes the instance array. label.x is
             // the original draw index, stable across acceleration builds.
             if (i==id ? p>=best.nearest.primitive_id : best.objects[i].label.x>best.objects[id].label.x)
