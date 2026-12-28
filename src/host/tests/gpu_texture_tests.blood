@@ -1,0 +1,127 @@
+/// Exercise shader textures through the real Metal host.
+namespace bloodshot
+
+@derive(Copy)
+priv struct PrintTest { pub red: u8 }
+
+impl Painter for PrintTest {
+    fn draw(scene:PrintTest,sample:Sample,mut s:Stage,mut v:ui.View<PreviewMsg>){
+        let _=sample
+        let _=s
+        let style=v.style(ui.Style {bg:.Some(ui.Color.srgb(scene.red,0u8,0u8,1.0))})
+        v.stack("sheet",ui.Box {w:ui.Sizing.Fill,h:ui.Sizing.Fill,style}){mut v=>let _=v}
+    }
+}
+
+priv fn print_sample(red:u8) -> RenderTexture needs {Host,ui.WindowHost} fails {Error}{
+    let seq=Seq.new()
+    let _=seq.beat("print")
+    seq.seek(ms(50))
+    let film=Scene<PrintTest> {title:"Print",duration_ns:ms(50),tl:seq.compile_timeline()?,
+        spec:CanvasSpec {width_px:EvenPx(64u32),height_px:EvenPx(64u32),..CanvasSpec.hd1080p60()},
+        rig:PrintTest {red},audio:[]}
+    render_texture(film,0)?
+}
+
+
+@derive(Copy)
+priv struct MapPainter {
+    priv a: bloodshot.gpu.ShaderId
+    priv b: bloodshot.gpu.ShaderId
+    priv cycle: bool = false
+    priv red: u8 = 255u8
+}
+
+impl Painter for MapPainter {
+    fn draw(r:MapPainter,sample:Sample,mut s:Stage,mut v:ui.View<PreviewMsg>){
+        let a=s.painting_texture(r.a)
+        let b=s.painting_texture(r.b)
+        let color=if a && sample.t_ns>=ms(50) {ui.Color.srgb(r.red,0u8,0u8,1.0)}
+            else if b {ui.Color.srgb(0u8,255u8,0u8,1.0)} else {ui.Color.srgb(0u8,0u8,255u8,1.0)}
+        let style=v.style(ui.Style {bg:.Some(color)})
+        v.stack("root",ui.Box {w:ui.Sizing.Fill,h:ui.Sizing.Fill,style}){mut v=>
+            let params=bloodshot.gpu.CustomParams.zero()
+            if (!a && !b) || r.cycle {
+                s.shader(ui.Rect.new(0.0,0.0,32.0,64.0),r.a.stamp(params),0.0,1.0)
+                s.layer_begin(v,bloodshot.gpu.LayerTransform.identity())
+                s.shader(ui.Rect.new(32.0,0.0,32.0,64.0),r.b.stamp(params),0.0,1.0)
+                s.layer_end(v)
+            }
+        }
+    }
+}
+
+priv fn map_scene() -> Scene<MapPainter> fails {Error} {
+    let spec=CanvasSpec {width_px:EvenPx(64u32),height_px:EvenPx(64u32),scale:.OneX,..CanvasSpec.hd1080p60()}
+    let texture=RenderTexture.animated(spec)?
+    let probe=bloodshot.gpu.CustomShaderSpec {id:0u32,name:"probe",entry:"probe",texture:.Some(move texture),msl:"
+kernel void probe(device uchar4 *out [[buffer(0)]],constant BmCustomUni &u [[buffer(1)]],
+    texture2d<float> pic [[texture(0)]],uint2 p [[thread_position_in_grid]]) {
+    if (p.x>=u.rw || p.y>=u.rh) return;
+    constexpr sampler smp(coord::normalized,filter::linear,mip_filter::linear);
+    float4 texel=pic.sample(smp,float2(.5f),level(6.f));
+    out[(u.y0+p.y)*u.stride+u.x0+p.x]=uchar4(round(texel.bgra*255.f));
+}"}
+    let shaders=bloodshot.gpu.ShaderTable {}
+    let a=shaders.add(probe.clone())?
+    let b=shaders.add(move probe)?
+    Scene<MapPainter> {title:"Map",duration_ns:ms(200),tl:CompiledTimeline.empty(ms(200)),spec,
+        rig:MapPainter {a,b},shaders:move shaders,audio:[]}
+}
+
+test "texture: independent maps in base and layer update at every tap and survive reverse seeks" {
+    if std.os.target_os()!=1u8 {return}
+    provide {Host,ui.WindowHost}{
+        let sc=map_scene()?
+        let reader=SceneReader.open(sc,sc.spec)?
+        defer reader.close()
+        let out=std.buf.filled<u8>(64*64*4,0u8)
+        let pixels=out.slice_mut(0,64*64*4)
+        let left:u64=4*(32*64+16)
+        let right:u64=left+128
+        let sharp=BlurConfig {mode:.Fixed {samples:SubSamples(1u8)}}
+        reader.read_bgra(sc,1,sharp,mut pixels)?
+        assert pixels[left]==255u8 && pixels[right+1]==255u8
+        reader.read_bgra(sc,5,sharp,mut pixels)?
+        assert pixels[left+2]==255u8 && pixels[right+1]==255u8
+        reader.read_bgra(sc,3,BlurConfig {mode:.Fixed {samples:SubSamples(4u8)},dither:false},mut pixels)?
+        assert pixels[left]>30u8 && pixels[left+2]>30u8 && pixels[right+1]>250u8
+        reader.read_bgra(sc,1,sharp,mut pixels)?
+        assert pixels[left]==255u8 && pixels[left+2]==0u8 && pixels[right+1]==255u8
+        sc.rig.cycle=true
+        let blocked=try {reader.read_bgra(sc,1,sharp,mut pixels)?; false} catch {
+            Error {kind,..}=>kind is ErrorKind.Host
+        }
+        assert blocked
+        sc.rig.cycle=false
+        sc.rig.red=96u8
+        reader.read_bgra(sc,5,sharp,mut pixels)?
+        assert pixels[left+2]==96u8
+    }
+}
+
+test "texture: a motionless parent cannot reuse the previous exposure, and static maps still can" {
+    if std.os.target_os()!=1u8 {return}
+    provide {Host,ui.WindowHost}{
+        let scene=map_scene()?
+        let probe=AdaptiveProbe.new(scene.tl,scene.spec)
+        assert choose_adaptive_samples(scene,scene.spec,3,12,SfText {},mut probe)>=4u8
+        let surface=open_headless_for(scene.spec,scene.title,[],[])?
+        defer surface.close()
+        let eval=EvalHarness.new(scene)
+        let post=PostScratch.new()
+        let last:Option<FrameHash> = .None
+        let sharp=FrameRenderSpec {output:scene.spec,frame:1,n_sub:SubSamples(1u8),blur:BlurConfig {}}
+        assert !render_frame_gpu(scene,sharp,mut surface,mut eval,mut post,mut last)?
+        assert last.is_none()
+        let handle=post.texture_handles[0]
+        let later=FrameRenderSpec {frame:5,..sharp}
+        assert !render_frame_gpu(scene,later,mut surface,mut eval,mut post,mut last)?
+        assert post.texture_handles[0]==handle && surface.textures.len()==2
+        let captured=print_sample(128u8)?
+        scene.shaders.programs[0].texture=.Some(captured.clone())
+        scene.shaders.programs[1].texture=.Some(move captured)
+        assert !render_frame_gpu(scene,sharp,mut surface,mut eval,mut post,mut last)?
+        assert render_frame_gpu(scene,later,mut surface,mut eval,mut post,mut last)?
+    }
+}

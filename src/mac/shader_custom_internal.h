@@ -73,7 +73,8 @@ bool bs_cu_err_get(char *out_buf, size_t out_cap);
 uint64_t bs_cu_err_copy(uint8_t *out_ptr, uint64_t out_len);
 uint32_t bs_cu_fail(char *err_buf, size_t err_cap, const char *msg, bool locked);
 BsCustomSlot *bs_cu_slot_locked(uint64_t handle, bool *stale);
-uint32_t bs_cu_compile(NSString *map_path, const BsFieldSource *field, const char *msl_src,
+typedef struct { const uint8_t *bytes; uint32_t width, height; id<MTLTexture> frame; } BsStampPixels;
+uint32_t bs_cu_compile(NSString *map_path, const BsStampPixels *pixels, const BsFieldSource *field, const char *msl_src,
                        size_t src_len, const char *entry_name, char *err_buf, size_t err_cap);
 
 #pragma GCC visibility pop

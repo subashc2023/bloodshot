@@ -450,12 +450,12 @@ uint32_t bs_blur_dither_phase(void);
 // Shared post-pass canvas state across canvas_mac.m and canvas_*_mac.m.
 enum { BS_CV_IDLE = 0u, BS_CV_BASE, BS_CV_LAYER, BS_CV_ADJUST, BS_CV_HUD };
 enum { BS_TAIL_LENS = 1u, BS_TAIL_CINEMA = 2u };
-enum { BS_BATCH_PASSES = 8, BS_KEY_PARTS = 8, BS_COMP_MAX = 4 };
+enum { BS_BATCH_PASSES = 8, BS_KEY_PARTS = 8, BS_COMP_MAX = 4, BS_TEXTURE_SLOT = BS_COMP_MAX + 1 };
 
 typedef struct BsReplay BsReplay;
 extern pthread_mutex_t bs_cv_mu;
 extern char bs_cv_err[BS_ERR_CAP];
-extern BsCanvas bs_cv_canvases[BS_COMP_MAX + 1];
+extern BsCanvas bs_cv_canvases[BS_TEXTURE_SLOT + 1];
 extern BsReplay *const bs_cv_replays;
 extern uint32_t bs_cv_selected;
 

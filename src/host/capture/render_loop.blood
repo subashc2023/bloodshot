@@ -52,13 +52,20 @@ pub struct CaptureShell {
     pub window: ui.Window
     pub target_4x: u64 = 0
     priv late_flush: bool = false
+    priv textures: Vec<TextureSurface> = []
 }
 
 pub fn CaptureShell.host_handle(sh: CaptureShell) -> u64 { sh.window.host_handle() }
 
 pub fn CaptureShell.host_text(sh: CaptureShell) -> ui.engine.HostText { sh.window.host_text() }
 
+priv fn clear_textures(mut sh: CaptureShell) needs { ui.WindowHost, Host } {
+    for target in mut sh.textures { target.shell.close() }
+    sh.textures.clear()
+}
+
 pub fn CaptureShell.close(mut sh: CaptureShell) needs { ui.WindowHost, Host } {
+    clear_textures(mut sh)
     if sh.target_4x != 0 {
         Host.canvas_4x_close(sh.target_4x)
         sh.target_4x = 0
@@ -227,6 +234,7 @@ priv fn hash_frame_content<Rig: Painter>(
     // Equal centre exposures may have different neighbours (e.g. a held sample key).
     let stable = eval.stage.scene3d.patch.state is .Idle
         && !(spec.temporal_merge > 0u8 && eval.stage.scene3d.params.len() > 0)
+        && !uses_animated_texture(scene.shaders, eval.stage)
     if eval.fb.images.len() > eval.stage.videos.len() {
         for i in 0..eval.fb.images.len() {
             let registered = for j in 0..scene.images.len() {
@@ -258,6 +266,7 @@ priv fn render_frame_gpu_at<Rig: Painter>(
         eval_scene_frame_host_into(scene, req.frame, center_ns, sh.window, mut eval.stage, mut eval.slab, mut eval.scratch, mut eval.fb)
         let cur_hash = hash_frame_content(scene, spec, mut eval, mut lx.shader_params)?
         if cur_hash.is_some() && cur_hash == prev_hash { return true }
+        prepare_textures(scene,eval.stage,center_ns,mut sh,mut lx)?
         canvas_begin(req.av_handle, false, 0.0, 0u32, spec.deep, spec.trace_detail)?
         let cap = CanvasCaptureSpec { spec, t_ns: center_ns }
         capture_scene_gpu_canvas(scene, cap, mut sh, mut eval.stage, mut eval.slab, mut eval.scratch, mut eval.fb, mut lx)?
@@ -279,6 +288,7 @@ priv fn render_frame_gpu_at<Rig: Painter>(
             let is_last = s + 1 == eff_n
             if eval.stage.particle_queue.active() { eval.stage.particle_queue.prepare()? }
             let flags = (if s == 0 { CANVAS_BLUR_FIRST } else { 0u32 }) | (if is_last { CANVAS_BLUR_LAST } else { 0u32 }) | dither
+            prepare_textures(scene,eval.stage,t_ns,mut sh,mut lx)?
             canvas_begin(if is_last { req.av_handle } else { 0u64 }, true, shutter_weight(req.blur.kernel, s8, req.n_sub), flags, spec.deep, spec.trace_detail)?
             let cap = CanvasCaptureSpec { spec, t_ns }
             capture_scene_gpu_canvas(scene, cap, mut sh, mut eval.stage, mut eval.slab, mut eval.scratch, mut eval.fb, mut lx)?
