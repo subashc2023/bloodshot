@@ -1,0 +1,73 @@
+/// Opt-in delivery checks. Decode only the first audio track and keep its native rate.
+/// The picture scanner still uses the video's own frame timestamps.
+namespace bloodshot
+
+priv fn embedded_wav(path: str, dir: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Error } {
+    let file = try { std.sys.Fs.resolve(path)? } catch {
+        std.sys.IoError { .. } => fail err(ErrorKind.Io, "cannot resolve local video '$path'")
+    }
+    let wav = std.path.join_in(std.path.host_flavor(), dir, "sound.wav")
+    let cmd = std.sys.command("ffmpeg")
+    cmd.args = ["-v", "error", "-nostdin", "-xerror", "-n", "-protocol_whitelist", "file",
+        "-i", file, "-map", "0:a:0", "-ac", "2", "-c:a", "pcm_s24le", wav.clone()]
+    let decoded = try { std.sys.Process.run_status(cmd)? } catch {
+        std.sys.IoError { .. } => fail err(ErrorKind.Io, "--embedded-audio requires FFmpeg")
+    }
+    if !(decoded.status is std.sys.Exit.Code { code: 0u8 }) {
+        fail err(ErrorKind.Io, "cannot decode the first audio track of '$path': ${decoded.stderr.trim()}")
+    }
+    wav
+}
+
+@derive(Copy)
+priv struct DurationCheck {
+    video_ns: u64
+    audio_ns: u64
+    tolerance_ns: u64
+    passed: bool
+}
+
+/// Allow a video frame or a 1024-sample AAC packet, whichever lasts longer.
+/// Compare the real stream durations even when the user overrides the scan rate.
+priv fn check_duration(video_ns: u64, fps: f64, frames: u64, sr: u32) -> DurationCheck {
+    let audio_ns = audio.frame_to_ns(frames, sr)
+    let slack = std.num.max<u64>(std.f64.ceil(1.0e9 / fps).to_u64(), audio.frame_to_ns(1024, sr))
+    let diff = if audio_ns > video_ns { audio_ns - video_ns } else { video_ns - audio_ns }
+    DurationCheck { video_ns, audio_ns, tolerance_ns: slack, passed: video_ns > 0 && diff <= slack }
+}
+
+/// Compact a BGRA frame in place. The destination never overtakes the next source box.
+priv fn shrink_frame(mut bgra: [u8], width: u64, height: u64, w: u64, h: u64) {
+    for y in 0..h {
+        let top = y * height / h
+        let bottom = (y + 1) * height / h
+        for x in 0..w {
+            let left = x * width / w
+            let right = (x + 1) * width / w
+            let count = (right - left) * (bottom - top)
+            let sum = [0u64, 0u64, 0u64, 0u64]
+            for v in top..bottom {
+                for u in left..right {
+                    let j = 4 * (v * width + u)
+                    for c in 0..4 { sum[c] += bgra[j + c].to_u64() }
+                }
+            }
+            for c in 0..4 { bgra[4 * (y * w + x) + c] = ((sum[c] + count / 2) / count).to_u8() }
+        }
+    }
+}
+
+test "movie: duration comparison permits one frame or packet and catches a short or long mix" {
+    assert check_duration(ms(1000), 60.0, 49024, 48000u32).passed
+    assert !check_duration(ms(1000), 60.0, 49025, 48000u32).passed
+    assert check_duration(ms(1000), 24.0, 46000, 48000u32).passed
+    assert !check_duration(ms(1000), 24.0, 45999, 48000u32).passed
+}
+
+test "movie: area scan preserves channels, averages all pixels and includes odd edges" {
+    let data = std.buf.filled<u8>(40, 255u8)
+    let pixels = std.buf.slice_mut<u8>(mut data, 0, 40)
+    for i in 0..10 { pixels[4 * i] = i.to_u8() }
+    shrink_frame(mut pixels, 5, 2, 2, 1)
+    assert pixels[0] == 3u8 && pixels[4] == 6u8 && pixels[7] == 255u8
+}
