@@ -479,6 +479,8 @@ priv fn vw_dispatch_line<Rig: Painter>(mut w: ViewWorker, scene: Scene<Rig>, raw
 
 priv fn run_view_worker<Rig: Painter>(scene: Scene<Rig>, size_raw: str, out_path: str)
     needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, ui.WindowHost, Host } fails { Error } {
+    let live = ChartPreview<Rig> {}
+    chart_preview(scene, mut live)
     let w = vw_open(scene, size_raw, out_path)?
     defer {
         vw_close(mut w)
@@ -492,7 +494,25 @@ priv fn run_view_worker<Rig: Painter>(scene: Scene<Rig>, size_raw: str, out_path
             .TooLong => { vw_set_err(mut w.reply, "request line exceeds $VW_LINE_MAX bytes"); vw_write_reply(w.reply.view_of())? }
             .Unterminated => { vw_set_err(mut w.reply, "unterminated request line"); vw_write_reply(w.reply.view_of())?; break }
             .Line => {
-                let keep = vw_dispatch_line(mut w, scene, line.view_of())
+                // A worker has no idle clock. Re-read on the next request, even if it
+                // asks for the same frame. Keep stdout exclusively for JSON replies.
+                if live.films.len()>0 {
+                    live.watch.next_ns=0
+                    try {
+                        if refresh_chart(mut live.watch,mut live.films[0],std.sys.Clock.now())? {
+                            vw_close(mut w)
+                            w.has_rendered=false
+                            w.known_has_3d=.None
+                            w.known_spp=0u32
+                            w.eval=EvalHarness.for_spec(scene.tl,w.spec)
+                            w.post=PostScratch.new()
+                            w.pick_idx=pick_index_new()
+                        }
+                    } catch {
+                        Error {detail,..}=>std.sys.Stdio.eprintln("Keeping previous chart. $detail")
+                    }
+                }
+                let keep = vw_dispatch_line(mut w, current_chart(scene,live), line.view_of())
                 vw_write_reply(w.reply.view_of())?
                 if !keep { break }
             }

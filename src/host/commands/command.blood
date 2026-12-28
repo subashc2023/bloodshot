@@ -22,7 +22,7 @@ pub struct FilmCli {
     pub temporal_loop: bool
     @cli.Command(long: "views", help: "Scene3D cameras for --stills, e.g. -45,0,45; comma columns, semicolon rows. --size is one view.")
     pub views: Option<str>
-    @cli.Command(long: "at", help: "Timestamp for --still or comma-separated frame picks for --stills", default: "0ms")
+    @cli.Command(long: "at", help: "Timestamp for --still or paused --preview, or comma-separated picks for --stills", default: "0ms")
     pub at: str
     @cli.Command(long: "strip", help: "Render a labeled beat contact-sheet PNG to path")
     pub strip: Option<str>

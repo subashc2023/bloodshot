@@ -1,4 +1,4 @@
-/// Read a JSON snapshot during setup so the painter stays deterministic.
+/// Read once for delivery. Preview checks bytes outside draw and publishes complete rigs.
 namespace bloodshot
 
 priv fn chart_text(path: str) -> str needs {std.sys.Fs} fails {Error} {
@@ -16,4 +16,92 @@ priv fn parse_chart(path: str, text: str) -> std.json.Value fails {Error} {
 
 pub fn read_chart_json(path: str) -> std.json.Value needs { std.sys.Fs } fails { Error } {
     parse_chart(path,chart_text(path)?)?
+}
+
+// Capture the copy operations at registration. Unwatched painters need no Clone bound.
+
+priv fn chart_preview<Rig>(scene: Scene<Rig>, mut live: ChartPreview<Rig>) {
+    if scene.chart is .Some(source) {
+        let snapshot = source.snapshot
+        snapshot(scene, mut live.films)
+    }
+}
+
+/// Load and validate the initial data before any mode runs. A binder receives the previous
+/// rig for stable handles and returns a complete replacement or a diagnostic.
+pub fn Scene.watch_chart<Rig: std.Clone>(mut scene: Scene<Rig>, path: str,
+    bind: fn(move Rig,move std.json.Value) -> Result<Rig,Error>) needs {std.sys.Fs} fails {Error} {
+    let text=chart_text(path)?
+    let doc=parse_chart(path,text)?
+    let next=match bind(scene.rig.clone(),move doc) {
+        .Ok(rig)=>move rig
+        .Err(e)=>fail err(e.kind,e.detail)
+    }
+    scene.rig=move next
+    scene.chart=.Some(ChartSource<Rig> {path:path.clone(),text:move text,bind,
+        snapshot: { film, mut films => films.push(film.clone()) },
+        update: { mut film, move values => try bind_chart(mut film, move values) } })
+}
+
+priv fn bind_chart<Rig: std.Clone>(mut scene: Scene<Rig>, move doc: std.json.Value) fails { Error } {
+    let .Some(source) = scene.chart else { fail err(ErrorKind.Cli, "missing chart binding") }
+    let bind = source.bind
+    let next = match bind(scene.rig.clone(), move doc) {
+        .Ok(rig) => move rig
+        .Err(e) => fail err(e.kind, e.detail)
+    }
+    scene.rig = move next
+}
+
+/// Content comparison also catches atomic replacements with unchanged size and mtime.
+/// Remember rejected bytes to avoid repeated parsing and log spam during an incomplete save.
+priv struct ChartWatch {
+    priv next_ns: u64 = 0
+    priv rejected: Option<str> = .None
+    priv unavailable: bool = false
+}
+
+priv fn refresh_chart<Rig>(mut watch:ChartWatch, mut scene:Scene<Rig>, now_ns:u64)
+    -> bool needs {std.sys.Fs} fails {Error} {
+    if now_ns<watch.next_ns || scene.chart.is_none() {return false}
+    watch.next_ns=now_ns+ms(180)
+    let .Some(source)=scene.chart else {return false}
+    let text=try {chart_text(source.path)?} catch {
+        Error {kind,detail}=>{
+            if watch.unavailable {return false}
+            watch.unavailable=true
+            watch.rejected=.None
+            fail err(kind,detail)
+        }
+    }
+    let recovered=watch.unavailable || watch.rejected.is_some()
+    watch.unavailable=false
+    if text==source.text {
+        watch.rejected=.None
+        return recovered
+    }
+    if watch.rejected is .Some(last) {if last==text {return false}}
+    watch.rejected=.Some(text.clone())
+    let doc=parse_chart(source.path,text)?
+    let update = source.update
+    let updated = ChartSource<Rig> { path: source.path.clone(), text: move text,
+        bind: source.bind, snapshot: source.snapshot, update }
+    match update(mut scene, move doc) {
+        .Ok(_) => ()
+        .Err(e) => fail err(e.kind, e.detail)
+    }
+    scene.chart = .Some(move updated)
+    watch.rejected=.None
+    true
+}
+
+/// Ordinary films stay borrowed. A watched preview owns one mutable copy so delivery
+/// and other readers of the initial scene keep their original snapshot.
+priv struct ChartPreview<Rig> {
+    priv films: Vec<Scene<Rig>> = []
+    priv watch: ChartWatch = ChartWatch {}
+}
+
+priv fn current_chart<Rig>(initial:Scene<Rig>,live:ChartPreview<Rig>) -> view Scene<Rig> from {initial,live} {
+    if live.films.len()>0 {live.films[0]} else {initial}
 }
