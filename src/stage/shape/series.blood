@@ -1,0 +1,35 @@
+/// Draw an indexed series in a stack, partitioning it into the UI runtime's
+/// fixed canvas buffers. Each callback draws up to strokes_per_item strokes.
+namespace bloodshot
+
+@derive(Copy)
+pub struct StrokeSeries {
+    pub size: ui.Size
+    pub count: u64
+    pub strokes_per_item: u64 = 1
+}
+
+/// Over-budget series and under-declared batches are reported to the verifier.
+/// Other canvases on the same frame still share the normal GPU budget.
+@inline
+pub fn Stage.strokes(mut st: Stage, mut v: ui.View<PreviewMsg>, key: str, series: StrokeSeries,
+    paint: |mut ui.canvas.Ctx, u64| -> ()) {
+    let cost = series.strokes_per_item
+    if cost == 0 || cost > ui.canvas.CTX_STROKES {
+        st.record_dropped(series.count)
+        return
+    }
+    let batch = ui.canvas.CTX_STROKES / cost
+    let limit = std.num.min<u64>(series.count, bloodshot.gpu.GPU_MAX_STROKES / cost)
+    st.record_dropped(series.count - limit)
+    let first: u64 = 0
+    while first < limit {
+        let end = std.num.min<u64>(limit, first + batch)
+        let c = ui.canvas.Ctx.new(ui.Rect.new(0.0,0.0,series.size.w,series.size.h), v.now_ns)
+        for i in first..end { paint(mut c, i) }
+        st.record_dropped(c.dropped())
+        let (node, from) = ui.canvas_begin(mut v, "$key-$first", series.size)
+        ui.canvas_finish(mut v.decl, node, from, c)
+        first = end
+    }
+}

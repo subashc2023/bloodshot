@@ -127,6 +127,29 @@ pub fn note_defect_at(mut defects: DefectLog, frame: u64, key: u64, rule: ExtraR
     defects.push(DefectHit { frame, key, rule: rule.slug(), detail, bbox: .Some(bbox) })
 }
 
+/// UI treats a full viewport clip as an unmasked widget. For light falloff, the
+/// authored clip is the picture gate. Only accept an exact, explicit glow mask.
+priv fn masked_glow(fb: ui.engine.FrameBuffers, id: str, vp: ui.Rect) -> bool {
+    if !id.starts_with("quad:") || id.len <= 5 { return false }
+    let index: u64 = 0
+    for i in 5..id.len {
+        let b = id.byte(i)
+        if b < '0' || b > '9' || index >= fb.quads.len() { return false }
+        index = 10 * index + (b - '0').to_u64()
+    }
+    if index >= fb.quads.len() { return false }
+    let q = fb.quads[index]
+    if q.kind != ui.engine.QUAD_GLOW { return false }
+    let clip = q.clip
+    if (q.flags & ui.engine.QUAD_CLIP_INDEX) != 0u32 {
+        let slot = (q.flags >> 16u32).to_u64()
+        if slot >= fb.clips.len() { return false }
+        clip = fb.clips[slot].rect
+    }
+    let c = std.simd.f32x4.to_array(clip)
+    vp.w > 0.0 && vp.h > 0.0 && c[0] == vp.x && c[1] == vp.y && c[2] == vp.w && c[3] == vp.h
+}
+
 /// Per-frame metadata and verification thresholds for `audit_evaluated_frame`.
 pub struct FrameAuditOptions {
     pub frame: u64 = 0
@@ -227,7 +250,8 @@ priv fn audit_frame_buffers<T: ui.engine.TextSystem>(
         let w = audit_warns[wi]
         match w.kind {
             ui.AuditKind.ClipViolation => {
-                if !av.in_bleed(w.rect) && !image_explicitly_clipped_to_viewport(fb, av, w, audit_cfg) {
+                if !av.in_bleed(w.rect) && !image_explicitly_clipped_to_viewport(fb, av, w, audit_cfg)
+                    && !masked_glow(fb, w.ref_id, audit_cfg.viewport) {
                     tally.clip_violations += 1
                     if defects.has_room() {
                         note_defect_at(
@@ -563,4 +587,16 @@ test "bloodshot.verify: check_frame_contrast returns count and first offending r
     assert hit.0 == 2 && hit.1 < hit.2
     let msg = format_low_contrast(fb.runs[hit.0], fb.clips.view_of(), hit.1, hit.2)
     assert msg == "run at (${10.0f32}, ${70.0f32}) ${100.0f32}x${20.0f32}, 16 pt: contrast ${hit.1} < ${hit.2}"
+}
+
+test "viewport mask accepts only explicitly clipped glow falloff" {
+    let fb = bloodshot.gpu.frame_buffers()
+    let vp = ui.Rect.new(0.0,0.0,960.0,540.0)
+    let white = ui.Color.srgb(255u8,255u8,255u8,1.0)
+    fb.quads.push(ui.engine.glow_quad(0.0,0.0,90.0,90.0,vp,0u32,white,0.3,1.0))
+    fb.quads.push(ui.engine.glow_quad(0.0,0.0,90.0,90.0,ui.Rect.zero(),0u32,white,0.3,1.0))
+    fb.quads.push(ui.engine.QuadInst { kind: ui.engine.QUAD_RECT, ..fb.quads[0] })
+    assert masked_glow(fb,"quad:0",vp)
+    assert !masked_glow(fb,"quad:1",vp) && !masked_glow(fb,"quad:2",vp)
+    assert !masked_glow(fb,"run:0",vp) && !masked_glow(fb,"quad:3",vp)
 }

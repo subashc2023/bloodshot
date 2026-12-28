@@ -275,3 +275,35 @@ test "bloodshot.eval: clipped multi-layer canvas, glides, and node callout stay 
     assert (ls[0] - 55.0).abs() < 0.01
     assert h.fb.runs.len() == 1 && (h.fb.runs[0].loose - 0.75).abs() < 0.001
 }
+
+@derive(Copy)
+priv struct StrokeRig { pub count: u64 }
+
+impl Painter for StrokeRig {
+    fn draw(rig: StrokeRig, sample: Sample, mut stage: Stage, mut v: ui.View<PreviewMsg>) {
+        let _ = sample
+        v.stack("frame", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut v =>
+            stage.strokes(mut v, "series", StrokeSeries { size: ui.Size { w: 960.0,h: 540.0 }, count: rig.count }) { mut c, i =>
+                let x = (i % 900).to_f32() + 1.0
+                c.line(ui.canvas.Pt.new(x, 1.0), ui.canvas.Pt.new(x, 8.0), ui.canvas.StrokeStyle.plain(ui.Color.srgb(255u8,255u8,255u8,1.0)))
+            }
+        }
+    }
+}
+
+test "stroke series crosses a canvas boundary and reports frame overflow" {
+    for count in [257u64, 4097u64] {
+        let sc = Scene<StrokeRig> {
+            title: "Series"
+            spec: CanvasSpec.hd1080p60()
+            duration_ns: ms(100)
+            rig: StrokeRig { count }
+            tl: CompiledTimeline { tracks: [], segs: [], beats: [], duration_ns: ms(100) }
+            audio: []
+        }
+        let h = EvalHarness.new(sc)
+        h.frame(sc, 0)
+        assert h.fb.strokes.len() == std.num.min<u64>(count, 4096)
+        assert h.stage.dropped == count - h.fb.strokes.len()
+    }
+}
