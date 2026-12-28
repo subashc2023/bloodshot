@@ -1,0 +1,43 @@
+/// Real GPU reads for both reusable product models.
+namespace bloodshot
+
+test "product: lit keys and chips use the same pipeline" {
+    if std.os.target_os() != 1u8 { return }
+    provide { Host, std.sys.SystemStdio } {
+        let table=bloodshot.gpu.ShaderTable {}
+        let id=table.add(bloodshot.gpu.product_shader(.None))?
+        let handle=compile_custom_spec(table.programs[0])
+        if handle==0 { std.sys.Stdio.eprintln(host_err_text(HostErrorChannel.Custom,"product")) }
+        assert handle!=0
+        let models=[bloodshot.gpu.KeycapSpec {}.stamp(id),bloodshot.gpu.ChipStackSpec {}.stamp(id)]
+        let out=std.buf.filled<u8>(64*64*4,0u8)
+        let pixels=std.buf.slice_mut<u8>(mut out,0,64*64*4)
+        for model in models {
+            let bloodshot.gpu.ShaderKind.Custom {params,..}=model else {assert false;return}
+            assert Host.shader_dispatch_custom(mut pixels,64u32,64u32,1.0,handle,0.0,0.0,64.0,64.0,0.0,1.0,params)==1
+            let mid:u64=4*(32*64+32)
+            assert pixels[mid+2]>pixels[mid] && pixels[mid+3]==255u8
+        }
+    }
+}
+test "product: in-memory print preserves red and keys the shader cache by pixels" {
+    if std.os.target_os()!=1u8 {return}
+    provide {Host,ui.WindowHost}{
+        let a=bloodshot.gpu.product_shader(.Some(print_sample(255u8)?))
+        let b=bloodshot.gpu.product_shader(.Some(print_sample(0u8)?))
+        let h=compile_custom_spec(a)
+        assert h!=0 && h==compile_custom_spec(a)
+        let other=compile_custom_spec(b)
+        assert other!=0 && other!=h
+        let table=bloodshot.gpu.ShaderTable {}
+        let id=table.add(move a)?
+        let bloodshot.gpu.ShaderKind.Custom {params,..}=bloodshot.gpu.KeycapSpec {}.stamp(id) else {assert false;return}
+        let out=std.buf.filled<u8>(64*64*4,0u8)
+        let pixels=std.buf.slice_mut<u8>(mut out,0,64*64*4)
+        let mid:u64=4*(32*64+32)
+        assert Host.shader_dispatch_custom(mut pixels,64u32,64u32,1.0,h,0.0,0.0,64.0,64.0,0.0,1.0,params)==1
+        let printed=pixels[mid+2]
+        assert Host.shader_dispatch_custom(mut pixels,64u32,64u32,1.0,other,0.0,0.0,64.0,64.0,0.0,1.0,params)==1
+        assert pixels[mid+2]!=printed
+    }
+}

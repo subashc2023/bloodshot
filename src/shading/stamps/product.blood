@@ -1,0 +1,203 @@
+/// Reusable dimensional product stamps. The library also supports custom camera moves and sets.
+/// Linear RGB material values, angles in radians. The field spans the shorter side of the stamp.
+namespace bloodshot.gpu
+
+pub const PRODUCT_MSL: str = "
+float bs_rect(float2 p,float2 w,float r){
+    float2 q=abs(p)-w+r;
+    return length(max(q,0.f))+min(max(q.x,q.y),0.f)-r;
+}
+float bs_round(float d,float top,float b,float r){
+    float2 q=float2(d,max(top,b))+r;
+    return length(max(q,0.f))+min(max(q.x,q.y),0.f)-r;
+}
+
+// z is up. Local origin is the top centre of a key, units are key pitches.
+float2 bs_keycap(float2 v,float u,float z,float dishDepth){
+    float w=.412-.134*clamp(u,-.46f,0.f);
+    float dish=dishDepth*(.021-0.114*dot(v*v,float2(.78,.22)));
+    float d=bs_round(bs_rect(v,float2(w),.084),u+dish,-u-.516,.041);
+    float under=bs_round(bs_rect(v,float2(.325),.066),u+.43,-z-.2,.028);
+    return float2(d,under);
+}
+float bs_chip(float2 xy,float z,float layer,float level){
+    float d=bs_round(bs_rect(xy,float2(.577),.085),abs(z-(layer+.5)*.096)-.043,-10,.014);
+    return max(d,z-level*.096);
+}
+float3 bs_lens(float2 uv,float2 disk,float3 focus,float field,float az,float elevation,float aperture,thread float3 &origin){
+    float3 front=float3(-sin(az)*cos(elevation),cos(az)*cos(elevation),-sin(elevation));
+    float3 right=float3(cos(az),sin(az),0);
+    float3 up=cross(right,front);
+    origin=focus-front*(field*1.64)+(right*disk.x+up*disk.y)*aperture;
+    return normalize(focus+field*(right*uv.x+up*uv.y)-origin);
+}
+float3 bs_studio(float3 N,float3 rd,float3 albedo,float3 emit,float rough,float spec,float ao,float sun,float grain,float fleck,bool ground){
+    float3 V=-rd;
+    float3 key=normalize(float3(-.65,.55,1.16));
+    float3 rim=normalize(float3(.98,1.,.54));
+    float3 bounce=normalize(float3(-.2,-.97,.38));
+    float3 Ns=normalize(N+.038*float3(grain,fleck,0));
+    float3 r=reflect(rd,Ns);
+    float3 dif=float3(.284,.296,.326)*(.69+.31*Ns.z)+saturate(dot(Ns,key))*(.89*sun+.09)*float3(1,.979,.938);
+    dif+=float3(.23,.265,.32)*saturate(dot(Ns,rim))*(ground?.18:1.)+.096*saturate(dot(Ns,bounce));
+    float fres=pow(1.-saturate(dot(N,V)),4.f);
+    float lobe=pow(saturate(dot(r,key)),17.f/rough)*.84*sun;
+    lobe+=.52*pow(saturate(dot(r,rim)),13.f/rough)+.34*pow(saturate(dot(r,bounce)),19.f/rough);
+    float line=exp(-((r.y-.52)*6)*((r.y-.52)*6))*smoothstep(.1f,.5f,r.z)*(.4+.6*saturate(-r.x));
+    float3 shine=spec*(lobe+.42*line+.34*fres)*float3(.89,.925,1);
+    float3 lit=(albedo*(1+grain*.079+fleck*.035)*dif+shine)*ao+emit;
+    return lit;
+}
+"
+priv const PRODUCT_STAMP: str = "
+float2 bs_shape(float3 p,constant BmCustomUni &u){
+    float2 span=float2(u.params[0],u.params[1]);
+    if(u.params[0]==0){
+        if(u.params[2]<=0)return float2(p.z,-1);
+        float level=u.params[2];
+        float layer=clamp(round(p.z/.096-.5),0.f,ceil(level)-1);
+        float a=u.params[3]*layer;
+        float2 xy=float2(dot(p.xy,float2(cos(a),-sin(a))),dot(p.xy,float2(sin(a),cos(a))));
+        float d=bs_chip(xy,p.z,layer,level);
+        return p.z<d?float2(p.z,-1):float2(d,layer);
+    }
+    float2 center=(span-1)*.5;
+    float2 cell=clamp(round(p.xy+center),float2(0),span-1);
+    float2 v=p.xy-(cell-center);
+    float idx=cell.x+(span.y-1-cell.y)*span.x;
+    float2 shell=bs_keycap(v,p.z-.57-(idx==u.params[4]?u.params[5]:0),p.z,u.params[3]);
+    float d=min(shell.x,shell.y);
+    if(max(abs(v.x),abs(v.y))<.65 && p.z<1.7)
+        d=min(d,max(.052f,.527-max(abs(v.x),abs(v.y))));
+    return p.z<d?float2(p.z,-1):float2(d,shell.y<shell.x?-2:idx);
+}
+float3 bs_normal(float3 p,constant BmCustomUni &u){
+    float2 e=float2(.0004,0.);
+    return normalize(float3(bs_shape(p+e.xyy,u).x-bs_shape(p-e.xyy,u).x,
+        bs_shape(p+e.yxy,u).x-bs_shape(p-e.yxy,u).x,bs_shape(p+e.yyx,u).x-bs_shape(p-e.yyx,u).x));
+}
+kernel void product_stamp(device uchar4 *out [[buffer(0)]],constant BmCustomUni &u [[buffer(1)]],
+#ifdef BS_HAS_PRINT
+    texture2d<float> labels [[texture(0)]],
+#endif
+    uint2 gid [[thread_position_in_grid]]){
+    if(gid.x>=u.rw||gid.y>=u.rh)return;
+    uint ix=(u.y0+gid.y)*u.stride+u.x0+gid.x;
+    bool stack=u.params[0]==0;
+    float3 base=float3(u.params[10],u.params[11],u.params[12]);
+    float3 floorColor=float3(u.params[13],u.params[14],u.params[15]);
+    float3 rgb=0; // Four subpixel lens samples.
+    float jitter=bm_ign(float2(gid));
+    for(int j=0;j<4;j++){
+        float2 sub=fract(float2(.75488,.56984)*float(j)+jitter);
+        float2 uv=(float2(gid)+sub-.5*float2(u.rw,u.rh))*float2(1,-1)/min(u.rw,u.rh);
+        float theta=(float(j)*.618+jitter)*6.283185;
+        float2 disk=sqrt((float(j)+jitter)*.25)*float2(cos(theta),sin(theta));
+        float3 ro;
+        float3 focus=float3(0,0,stack?.048*u.params[2]:.55+u.params[5]);
+        float3 rd=bs_lens(uv,disk,focus,u.params[6],u.params[7],u.params[8],u.params[9],ro);
+        if(stack) {
+            // An orthographic camera keeps a chart's baseline fixed while a column grows.
+            float a=u.params[7], elevation=u.params[8];
+            rd=float3(-sin(a)*cos(elevation),cos(a)*cos(elevation),-sin(elevation));
+            float3 right=float3(cos(a),sin(a),0);
+            ro=float3(0,0,u.params[5])+u.params[6]*(uv.x*right+uv.y*cross(right,rd))-rd*max(4.f,u.params[6]*2);
+        }
+        float3 p=ro;float2 hit=float2(0,-1);
+        for(int k=0;k<128;k++){
+            hit=bs_shape(p,u);
+            if(hit.x<.00025) break;
+            p+=rd*hit.x;
+        }
+        if(hit.x>=.00025){rgb+=floorColor;continue;}
+        bool ground=hit.y==-1;
+        float3 N=ground?float3(0,0,1):bs_normal(p,u);
+        float3 paint=ground?floorColor:hit.y==-2?base*.09:base;
+        if(!stack && hit.y>=0 && hit.y!=u.params[4])paint=mix(base,float3(.1),.72);
+#ifdef BS_HAS_PRINT
+        if(hit.y>=0 && !stack){
+            float2 span=float2(u.params[0],u.params[1]);
+            float2 coord=(p.xy*float2(1,-1)+span*.5)/span;
+            constexpr sampler smp(coord::normalized,filter::linear,address::clamp_to_edge);
+            float ink=labels.sample(smp,coord,level(0.f)).r*smoothstep(.68f,.95f,N.z);
+            paint=mix(paint,float3(dot(paint,float3(.21,.72,.07))>.25?.007:.94),ink);
+        }
+#endif
+        float sun=1;
+        float3 ray=normalize(float3(-.65,.55,1.16));
+        for(float z=.008;z<4;){
+            float d=bs_shape(p+N*.001+z*ray,u).x;
+            sun=min(sun,2.35*d/z);
+            if(sun<.01)break;
+            z+=max(.015f,d);
+        }
+        if(ground)rgb+=floorColor*(.48+.52*saturate(sun));
+        else {
+            sun=mix(saturate(sun),1.f,smoothstep(.45f,.94f,N.z));
+            rgb+=bs_studio(N,rd,paint,0,.56,.15,1,sun,jitter-.5,sub.x-.5,false);
+        }
+    }
+    float3 result=bm_to_srgb(rgb*.25);
+    out[ix]=uchar4(mix(float4(out[ix]),float4(saturate(result.bgr),1)*255.f,saturate(u.alpha))+.5);
+}
+"
+
+@derive(Copy)
+pub struct ProductLens {
+    pub field: f32 = 1.8
+    pub azimuth: f32 = -0.3
+    pub elevation: f32 = 0.9
+    pub aperture: f32 = 0.022
+    pub paint: [f32;3] = [1.0,0.084,0.007]
+    pub ground: [f32;3] = [0.012,0.014,0.017]
+}
+@derive(Copy)
+pub struct KeycapSpec {
+    pub columns: u32 = 1u32
+    pub rows: u32 = 1u32
+    pub selected: u32 = 0u32
+    pub lift: f32 = 0.0
+    pub dish: f32 = 1.0
+    pub lens: ProductLens = ProductLens {}
+}
+@derive(Copy)
+pub struct ChipStackSpec {
+    pub count: f32 = 8.0
+    pub twist: f32 = 0.045
+    pub focus_height: Option<f32> = .None
+    pub lens: ProductLens = ProductLens {}
+}
+
+/// A monochrome print texture covers the whole grid, indexed from top left.
+pub fn product_shader(move texture: Option<bloodshot.RenderTexture>) -> CustomShaderSpec {
+    let flag = if texture is .Some(_) { "#define BS_HAS_PRINT 1\n" } else { "" }
+    CustomShaderSpec { id:0u32, name:"Product",texture:move texture,entry:"product_stamp",msl:"${PRODUCT_MSL}${flag}${PRODUCT_STAMP}" }
+}
+
+priv fn ProductLens.pack(lens: ProductLens) -> CustomParams {
+    let p=CustomParams.zero()
+    p.p[6]=std.num.max<f32>(0.2,lens.field)
+    p.p[7]=lens.azimuth
+    p.p[8]=std.num.max<f32>(0.05,std.num.min<f32>(1.5707963,lens.elevation))
+    p.p[9]=std.num.max<f32>(0.0,lens.aperture)
+    for i in 0..3 { p.p[10+i]=lens.paint[i]; p.p[13+i]=lens.ground[i] }
+    p
+}
+
+pub fn KeycapSpec.stamp(cap: KeycapSpec, shader: ShaderId) -> ShaderKind {
+    let p=cap.lens.pack()
+    p.p[0]=std.num.max<u32>(1u32,cap.columns).to_f32()
+    p.p[1]=std.num.max<u32>(1u32,cap.rows).to_f32()
+    p.p[3]=std.num.max<f32>(0.0,std.num.min<f32>(1.5,cap.dish))
+    p.p[4]=cap.selected.to_f32()
+    p.p[5]=std.num.max<f32>(-0.4,std.num.min<f32>(1.0,cap.lift))
+    shader.stamp(p)
+}
+
+pub fn ChipStackSpec.stamp(stack: ChipStackSpec, shader: ShaderId) -> ShaderKind {
+    let p=stack.lens.pack()
+    p.p[2]=std.num.max<f32>(0.0,stack.count)
+    p.p[3]=stack.twist
+    p.p[5]=stack.focus_height??(p.p[2]*0.048)
+    shader.stamp(p)
+}
