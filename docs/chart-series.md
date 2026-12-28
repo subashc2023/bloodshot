@@ -21,3 +21,20 @@ let motion = bloodshot.ChartMotion {
 }
 let fraction = times.bar(i, 1700.0, sample.t_ns, motion)
 ```
+
+## Preview a changing document
+
+Use `Scene.watch_chart(path, bind)` at setup to validate the first document and register the
+same conversion for later saves. The binder takes ownership of a copy of the rig and the
+decoded JSON document and returns either a complete replacement rig or an error. Preserve
+the scene's handles in the new rig. Only watched rigs need to be cloneable.
+
+The preview checks for changed file contents about every 0.2 seconds, even when paused.
+Start with `--preview --at f150` to watch a fixed frame. The playhead stays put on a save.
+**DATA LIVE** indicates that the data changed since verification. A partial write, missing
+file or rejected value leaves the previous picture visible with **LAST GOOD**. The viewer
+worker checks the file on each request and reports diagnostics on stderr.
+
+One document can drive many related charts. Write it atomically to prevent a valid partial
+document from appearing. Run verification again after editing. Renders and stills use the
+initial snapshot for their entire invocation.

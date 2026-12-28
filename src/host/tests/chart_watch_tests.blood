@@ -1,0 +1,50 @@
+/// Poll the same path across data saves, partial writes, removal and recovery.
+namespace bloodshot
+
+priv fn row_binding(move previous:ChartSeries,move doc:std.json.Value) -> Result<ChartSeries,Error> {
+    let _=previous
+    try ChartSeries.bind(doc,["a","b"],ChartOptions {})
+}
+
+test "chart: edits are atomic, limited to preview, and recover without restarting" {
+    provide {std.sys.SystemFs} {
+        let (pid,nonce)=std.sys.Fs.temp_seed("chart-watch")
+        let dir="target/chart-watch-$pid-$nonce"
+        std.sys.Fs.make_dir_all(dir)?
+        defer {std.sys.Fs.remove_tree(dir)??()}
+        let path="$dir/scores.json"
+        let base="{\"a\":1,\"b\":3}"
+        let changed="{\"a\":4,\"b\":2}"
+        let film=Scene<ChartSeries> {title:"test",spec:CanvasSpec.hd1080p60(),duration_ns:ms(200),
+            tl:CompiledTimeline.empty(ms(200)),audio:[],rig:ChartSeries {}}
+        assert (try film.watch_chart(path,row_binding)) is .Err(_)
+        std.sys.Fs.write_atomic(path,std.bytes.of_str(base))?
+        film.watch_chart(path,row_binding)?
+        let live = ChartPreview<ChartSeries> {}
+        chart_preview(film, mut live)
+        assert !refresh_chart(mut live.watch,mut live.films[0],0)?
+        std.sys.Fs.write_atomic(path,std.bytes.of_str(changed))?
+        assert !refresh_chart(mut live.watch,mut live.films[0],ms(100))?
+        assert refresh_chart(mut live.watch,mut live.films[0],ms(200))?
+        assert current_chart(film,live).rig.best(false)==.Some(0)
+        assert film.rig.best(false)==.Some(1)
+        let now=ms(400)
+        for bad in ["{","{\"a\":9}","{\"a\":12,\"b\":\"?\"}"] {
+            std.sys.Fs.write(path,std.bytes.of_str(bad))?
+            assert (try refresh_chart(mut live.watch,mut live.films[0],now)) is .Err(_)
+            now+=ms(200)
+            assert !refresh_chart(mut live.watch,mut live.films[0],now)?
+            now+=ms(200)
+            assert current_chart(film,live).rig.values[0]==.Some(4.0)
+        }
+        std.sys.Fs.remove(path)?
+        assert (try refresh_chart(mut live.watch,mut live.films[0],now)) is .Err(_)
+        assert !refresh_chart(mut live.watch,mut live.films[0],now+ms(200))?
+        std.sys.Fs.write_atomic(path,std.bytes.of_str(changed))?
+        assert refresh_chart(mut live.watch,mut live.films[0],now+ms(400))?
+        assert !live.watch.unavailable && live.watch.rejected.is_none()
+        std.sys.Fs.write_atomic(path,std.bytes.of_str(base))?
+        assert refresh_chart(mut live.watch,mut live.films[0],now+ms(600))?
+        assert current_chart(film,live).rig.best(false)==.Some(1)
+    }
+}

@@ -66,6 +66,15 @@ pub struct FontSpec {
     pub weight: u8 = 0u8
 }
 
+/// A film's validated snapshot and the pure conversion used for subsequent edits.
+pub struct ChartSource<Rig> {
+    priv snapshot: fn(Scene<Rig>, mut Vec<Scene<Rig>>) -> ()
+    priv update: fn(mut Scene<Rig>, move std.json.Value) -> Result<(), Error>
+    priv path: str
+    priv text: str
+    priv bind: fn(move Rig,move std.json.Value) -> Result<Rig,Error>
+}
+
 /// Pure scene description pairing spec, compiled timeline, user rig, optional camera, and audio clips.
 /// When `auto_glide` is `true`, moving text runs automatically let go of the device pixel grid
 /// during travel and ramp cleanly back onto it over 4 frames at rest with zero manual `Stage.glide_at`.
@@ -74,6 +83,7 @@ pub struct Scene<Rig> {
     pub spec: CanvasSpec
     pub duration_ns: u64
     pub rig: Rig
+    pub chart: Option<ChartSource<Rig>> = .None
     pub geometry: Geometry3D = Geometry3D {}
     pub fields: bloodshot.gpu.FieldTable = bloodshot.gpu.FieldTable {}
     pub shaders: bloodshot.gpu.ShaderTable = bloodshot.gpu.ShaderTable {}
