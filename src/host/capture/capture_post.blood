@@ -199,8 +199,8 @@ priv fn capture_scene_gpu_canvas<Rig: Painter>(
         bloodshot.gpu.LayerPass.Base
     }
     let _ = project_mesh_count(stage, fb, base_pass, false)?
-    let sh_count = pack_shader_pass(
-        stage.shaders, base_pass, stage.layers, scene.fields.programs, scene.shaders.programs, mut lx.shader_params,
+    let sh_count = pack_bound_pass(
+        stage.shaders, base_pass, stage.layers, scene.fields.programs, scene.shaders.programs, lx.texture_handles, mut lx.shader_params,
     )?
     let has_hud = if lens_on {
         split_lens_layers(fb, mut sh.window.core.fb, mut lx.hud_fb)
@@ -285,8 +285,8 @@ priv fn capture_scene_gpu_canvas<Rig: Painter>(
         // Particles can be the only ink; a warp can move it outside its original bounds.
         let puppet = puppet_layer(stage.puppets, li)
         let particles = stage.particle_queue.active() && stage.particle_queue.has_layer(li + 1)
-        let l_sh_count = pack_shader_pass(
-            stage.shaders, pass, stage.layers, scene.fields.programs, scene.shaders.programs, mut lx.shader_params,
+        let l_sh_count = pack_bound_pass(
+            stage.shaders, pass, stage.layers, scene.fields.programs, scene.shaders.programs, lx.texture_handles, mut lx.shader_params,
         )?
         if particles || (puppet is .Some(_) && (has_fb || l_sh_count > 0)) {
             has_fb = true
@@ -361,6 +361,7 @@ priv fn capture_scene_bgra<Rig: Painter>(
     mut lx: PostScratch,
     mut dst: [u8],
 ) needs { ui.WindowHost, Host } fails { Error } {
+    prepare_textures(scene,stage,t_ns,mut sh,mut lx)?
     canvas_begin(0u64, false, 0.0, 0u32, spec.deep, spec.trace_detail)?
     if stage.particle_queue.active() { stage.particle_queue.prepare()? }
     capture_scene_gpu_canvas(scene, CanvasCaptureSpec { spec, t_ns }, mut sh, mut stage, mut slab, mut scratch, mut fb, mut lx)?

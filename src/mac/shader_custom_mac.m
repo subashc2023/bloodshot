@@ -33,7 +33,7 @@ static uint64_t cu_rect_handle(float v) {
 
 uint32_t bs_custom_compile_msl(const char *msl_src, size_t src_len, const char *entry_name,
                                char *err_buf, size_t err_cap) {
-    return bs_cu_compile(@"", NULL, msl_src, src_len, entry_name, err_buf, err_cap);
+    return bs_cu_compile(@"", NULL, NULL, msl_src, src_len, entry_name, err_buf, err_cap);
 }
 
 BLOODSHOT_EXPORT uint64_t bloodshot_shader_compile_field_v2(
@@ -59,7 +59,46 @@ BLOODSHOT_EXPORT uint64_t bloodshot_shader_compile_field_v2(
             .model = bake, .timeline = t,
             .view_data = view_input, .view_bytes = view_count*sizeof(*view_input)
         };
-        return bs_cu_compile(@"", &field, (const char *)src, len, entry.UTF8String, err, sizeof(err));
+        return bs_cu_compile(@"", NULL, &field, (const char *)src, len, entry.UTF8String, err, sizeof(err));
+    }
+}
+
+BLOODSHOT_EXPORT uint64_t bloodshot_shader_compile_texture(const uint8_t *src, uint64_t len,
+    const uint8_t *name, uint64_t n, const uint8_t *bytes, uint64_t size, uint32_t width, uint32_t height,
+    const uint8_t *digest, uint64_t count) {
+    @autoreleasepool {
+        if (!bytes || !width || !height || width>16384 || height>16384 || size!=(uint64_t)width*height*4 ||
+            size>(128u<<20) || !digest || count!=64 || !name || !n || n>=256 || memchr(name,0,(size_t)n))
+            return bs_cu_fail(NULL,0,"invalid render texture or entry",false);
+        NSString *entry = [[NSString alloc] initWithBytes:name length:(NSUInteger)n encoding:NSUTF8StringEncoding];
+        NSString *hash = [[NSString alloc] initWithBytes:digest length:64 encoding:NSASCIIStringEncoding];
+        if (!entry.length || !hash.length) return bs_cu_fail(NULL,0,"invalid entry or texture digest",false);
+        // File-backed slots reject embedded NUL, so a path can never alias a captured texture.
+        NSString *key = [NSString stringWithFormat:@"%C%ux%u:%@",(unichar)0,width,height,hash];
+        const BsStampPixels pixels = {.bytes=bytes,.width=width,.height=height};
+        char err[BS_ERR_CAP];
+        return bs_cu_compile(key,&pixels,NULL,(const char *)src,len,entry.UTF8String,err,sizeof(err));
+    }
+}
+
+// Publish the just-finished texture canvas. Its own storage can be reused immediately.
+BLOODSHOT_EXPORT uint64_t bloodshot_shader_compile_canvas(const uint8_t *src, uint64_t len,
+    const uint8_t *name, uint64_t n, uint32_t program) {
+    @autoreleasepool {
+        if (!name || !n || n >= 256 || memchr(name,0,(size_t)n))
+            return bs_cu_fail(NULL,0,"invalid animated texture entry",false);
+        pthread_mutex_lock(&bs_cv_mu);
+        id<MTLTexture> frame = bs_cv_selected == BS_TEXTURE_SLOT && g_cv.step_ok &&
+            g_cv.mode == BS_CV_IDLE ? g_cv.frame.unorm : nil;
+        pthread_mutex_unlock(&bs_cv_mu);
+        if (!frame || frame.width > 16384 || frame.height > 16384 || frame.width*frame.height > 33554432)
+            return bs_cu_fail(NULL,0,"missing or oversized texture canvas",false);
+        NSString *entry = [[NSString alloc] initWithBytes:name length:(NSUInteger)n encoding:NSUTF8StringEncoding];
+        if (!entry.length) return bs_cu_fail(NULL,0,"invalid animated texture entry",false);
+        const BsStampPixels pixels = {.frame=frame,.width=(uint32_t)frame.width,.height=(uint32_t)frame.height};
+        NSString *key = [NSString stringWithFormat:@"%Ccanvas:%u:%ux%u",(unichar)0,program,pixels.width,pixels.height];
+        char err[BS_ERR_CAP];
+        return bs_cu_compile(key,&pixels,NULL,(const char *)src,len,entry.UTF8String,err,sizeof(err));
     }
 }
 
@@ -83,7 +122,7 @@ BLOODSHOT_EXPORT uint64_t bloodshot_shader_compile_mapped(const uint8_t *src, ui
         if (!map.length || !entry.length) {
             return bs_cu_fail(NULL, 0, "custom shader: invalid data map or entry name", false);
         }
-        return bs_cu_compile(map, NULL, (const char *)src, (size_t)len, entry.UTF8String, err, sizeof(err));
+        return bs_cu_compile(map, NULL, NULL, (const char *)src, (size_t)len, entry.UTF8String, err, sizeof(err));
     }
 }
 

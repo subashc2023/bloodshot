@@ -224,7 +224,32 @@ static int cu_find_locked(uint64_t hash, NSString *src, NSString *entry, NSStrin
     return -1;
 }
 
-uint32_t bs_cu_compile(NSString *map_path, const BsFieldSource *field, const char *msl_src,
+// A pipeline can outlive many different pictures. A fresh mip chain lets an encoded
+// parent command retain its original sample even across an unsubmitted shutter batch.
+static id<MTLTexture> cu_picture(id<MTLDevice> dev, const BsStampPixels *pixels, char *err, size_t cap) {
+    const NSUInteger w = pixels->width, h = pixels->height;
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm
+        width:w height:h mipmapped:YES];
+    desc.storageMode = pixels->frame ? MTLStorageModePrivate : MTLStorageModeShared;
+    desc.usage = MTLTextureUsageShaderRead;
+    id<MTLTexture> map = [dev newTextureWithDescriptor:desc];
+    if (!map) { bs_err_set(err,cap,"cannot allocate render texture"); return nil; }
+    id<MTLCommandBuffer> cb = [bs_metal_queue() commandBuffer];
+    id<MTLBlitCommandEncoder> blit = bs_metal_blit(cb, "texture mips", err, cap);
+    if (!blit) return nil;
+    if (pixels->frame) {
+        [blit copyFromTexture:pixels->frame sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0,0,0)
+            sourceSize:MTLSizeMake(w,h,1) toTexture:map destinationSlice:0 destinationLevel:0
+            destinationOrigin:MTLOriginMake(0,0,0)];
+    } else {
+        [map replaceRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0 withBytes:pixels->bytes bytesPerRow:w*4];
+    }
+    [blit generateMipmapsForTexture:map];
+    [blit endEncoding];
+    return bs_metal_finish(cb,"texture mips failed",err,cap) ? map : nil;
+}
+
+uint32_t bs_cu_compile(NSString *map_path, const BsStampPixels *pixels, const BsFieldSource *field, const char *msl_src,
                            size_t src_len, const char *entry_name, char *err_buf, size_t err_cap) {
     if (!msl_src || src_len == 0u || !entry_name || entry_name[0] == '\0')
         return bs_cu_fail(err_buf, err_cap, "custom shader: empty MSL source or entry point", false);
@@ -241,6 +266,11 @@ uint32_t bs_cu_compile(NSString *map_path, const BsFieldSource *field, const cha
     pthread_mutex_lock(&g_cu_mu);
     const int hit = cu_find_locked(hash, src, entry, map_path, field);
     if (hit >= 0) {
+        if (pixels && pixels->frame) {
+            id<MTLTexture> next = cu_picture(dev,pixels,err_buf,err_cap);
+            if (!next) return bs_cu_fail(err_buf,err_cap,err_buf,true);
+            g_cu_slots[hit].planes.map = next;
+        }
         g_cu_slots[hit].stamp = ++g_cu_tick;
         const uint32_t h = g_cu_slots[hit].handle;
         pthread_mutex_unlock(&g_cu_mu);
@@ -302,7 +332,10 @@ uint32_t bs_cu_compile(NSString *map_path, const BsFieldSource *field, const cha
             return bs_cu_fail(err_buf, err_cap, err_buf, true);
     }
     id<MTLTexture> map = nil;
-    if (map_path.length) {
+    if (pixels) {
+        map = cu_picture(dev,pixels,err_buf,err_cap);
+        if (!map) return bs_cu_fail(err_buf,err_cap,err_buf,true);
+    } else if (map_path.length) {
         NSURL *map_url = [NSURL fileURLWithPath:map_path];
         // Check header dimensions before decoding so oversized strips fail without allocating VRAM,
         // and stay aligned with Linux's 16384-per-axis cap on GPUs whose native limit is larger.

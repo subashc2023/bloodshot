@@ -11,6 +11,7 @@ pub struct PostScratch {
     pub hud_fb: ui.engine.FrameBuffers
     pub shader_params: Vec<f32>
     pub history: HistoryScratch
+    priv texture_handles: Vec<u64> = []
 }
 
 pub fn PostScratch.new() -> PostScratch {
@@ -23,6 +24,14 @@ pub fn PostScratch.new() -> PostScratch {
 /// or its MSL failed to compile. The host caches each spec by source + entry, so only the first
 /// frame pays the compile.
 priv fn compile_custom_spec(spec: bloodshot.gpu.CustomShaderSpec) -> u64 needs { Host } {
+    if spec.texture is .Some(map) {
+        if map.canvas.is_some() { return 0 }
+        if std.os.target_os() == 1u8 {
+            let size=map.width.to_u64()*map.height.to_u64()*4
+            return Host.shader_compile_texture(spec.source(),spec.entry,std.buf.slice<u8>(map.bgra,0,size),map.width,map.height,map.digest)
+        }
+        return 0
+    }
     if spec.data_map.len > 0 {
         Host.shader_compile_mapped(spec.source(), spec.entry, spec.data_map)
     } else { Host.shader_compile_msl(spec.source(), spec.entry) }
@@ -51,6 +60,18 @@ pub fn pack_shader_pass(
     customs: [bloodshot.gpu.CustomShaderSpec],
     mut params: Vec<f32>,
 ) -> u32 needs { Host } fails { Error } {
+    pack_bound_pass(shaders,pass,layers,fields,customs,[],mut params)?
+}
+
+priv fn pack_bound_pass(
+    shaders: [bloodshot.gpu.ShaderInst],
+    pass: bloodshot.gpu.LayerPass,
+    layers: [bloodshot.gpu.LayerInst],
+    fields: [bloodshot.gpu.FieldSpec],
+    customs: [bloodshot.gpu.CustomShaderSpec],
+    textures: [u64],
+    mut params: Vec<f32>,
+) -> u32 needs { Host } fails { Error } {
     params.clear()
     if shaders.len == 0 { return 0u32 }
     let count: u64 = 0
@@ -73,7 +94,13 @@ pub fn pack_shader_pass(
                         if idx >= customs.len {
                             fail err(ErrorKind.Host, "scene custom shader $idx is absent from this scene")
                         }
-                        (compile_custom_spec(customs[idx]), customs[idx].denoise)
+                        let handle = if animated_canvas(customs[idx]).is_some() {
+                            if idx >= textures.len || textures[idx] == 0 {
+                                fail err(ErrorKind.Host, "animated texture $idx has no current sample")
+                            }
+                            textures[idx]
+                        } else { compile_custom_spec(customs[idx]) }
+                        (handle, customs[idx].denoise)
                     } else {
                         let want_denoise = match bloodshot.gpu.custom_shader(shader_id) {
                             Option.Some(spec) => spec.denoise

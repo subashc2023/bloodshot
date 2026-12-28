@@ -15,10 +15,34 @@
 // The player renders a child before it starts the parent's exposure. Give each
 // child a private canvas, including its LUTs, matte routes and shutter scratch.
 // Keep the completed sRGB texture resident and bind it as premultiplied ink.
-BsCanvas bs_cv_canvases[BS_COMP_MAX + 1];
-static BsReplay g_replays_buf[BS_COMP_MAX + 1];
+BsCanvas bs_cv_canvases[BS_TEXTURE_SLOT + 1];
+static BsReplay g_replays_buf[BS_TEXTURE_SLOT + 1];
 BsReplay *const bs_cv_replays = g_replays_buf;
 uint32_t bs_cv_selected;
+
+// Keep a painter's target separate from composition slots and any pending shutter sum.
+// A single capture owner evaluates texture painters sequentially before arming each tap.
+static uint32_t texture_parent;
+BLOODSHOT_EXPORT uint64_t bloodshot_canvas_texture_enter(void) {
+    pthread_mutex_lock(&bs_cv_mu);
+    bool ok = bs_cv_selected != BS_TEXTURE_SLOT && !g_cv.av_handle && g_cv.mode == BS_CV_IDLE;
+    if (ok) {
+        texture_parent = bs_cv_selected;
+        bs_cv_selected = BS_TEXTURE_SLOT;
+    }
+    pthread_mutex_unlock(&bs_cv_mu);
+    return ok;
+}
+
+BLOODSHOT_EXPORT void bloodshot_canvas_texture_leave(void) {
+    pthread_mutex_lock(&bs_cv_mu);
+    if (bs_cv_selected == BS_TEXTURE_SLOT) {
+        bs_cv_end_frame_locked(g_cv.step_ok);
+        bs_cv_discard_locked();
+        bs_cv_selected = texture_parent;
+    }
+    pthread_mutex_unlock(&bs_cv_mu);
+}
 
 BLOODSHOT_EXPORT uint64_t bloodshot_canvas_select(uint32_t slot) {
     pthread_mutex_lock(&bs_cv_mu);
