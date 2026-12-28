@@ -42,6 +42,17 @@ After approving the stills and a short moving section, render the whole relay an
 
 ## Inspect the decode
 
+Run `./scripts/bloodshot qa --video target/relay.mp4 --embedded-audio --json` to
+check the first audio track in the delivered movie. This requires FFmpeg and a local
+video with audio. It decodes stereo PCM at the source rate for the usual audio checks.
+The overall verdict includes the duration comparison. The tolerance is the longer
+of one video frame and 1,024 audio samples. Equal durations alone cannot establish sync.
+
+Omit `--embedded-audio` for silent movies or use `--audio` with a separate WAV.
+For a quick pass, `--scan-width 960` averages pixel regions while keeping every frame.
+The `video` object gives source dimensions and `picture` gives the scan size. Use native
+resolution for final review because averaging can hide small flashes.
+
 For constant-rate SDR H.264 MP4/MOV, check the hit and neighboring audio peaks. The [native reader](../../../docs/editing.md#inspect-an-encoded-movie) can include AAC peaks. For other formats inspect presentation timestamps and decode with FFmpeg.
 
 ```sh

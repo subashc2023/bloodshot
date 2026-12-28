@@ -48,7 +48,7 @@ priv fn assert_clean_json(text: str) fails { std.json.Bad } {
 }
 
 test "qa.dialogue_snr: clean dialogue over quiet bed passes (including mono voice vs stereo bed)" {
-    provide { std.sys.Stdio.Capture, std.sys.SystemFs, Host } {
+    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, Host } {
         let (pid, nonce) = std.sys.Fs.temp_seed("qa-snr-clean")
         let root = "target/qa-snr-clean-${pid}-${nonce}"
         std.sys.Fs.make_dir_all(root)?
@@ -92,7 +92,7 @@ test "qa.dialogue_snr: clean dialogue over quiet bed passes (including mono voic
 }
 
 test "qa.dialogue_snr: brief loud music spike burying 0.5s of dialogue fails while full-clip LUFS passes" {
-    provide { std.sys.Stdio.Capture, std.sys.SystemFs, Host } {
+    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, Host } {
         let (pid, nonce) = std.sys.Fs.temp_seed("qa-snr-spike")
         let root = "target/qa-snr-spike-${pid}-${nonce}"
         std.sys.Fs.make_dir_all(root)?
@@ -214,7 +214,7 @@ test "qa.dialogue_snr: silent bed, no active speech, shorter bed, rate mismatch,
     assert mismatch
 
     // CLI argument validation.
-    provide { std.sys.Stdio.Capture, std.sys.SystemFs, Host } {
+    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, Host } {
         assert run_qa_args(["--dialogue", "a.wav"]) == 2u8
         assert run_qa_args(["--bed", "b.wav"]) == 2u8
         assert run_qa_args(["--min-snr-db", "6.0"]) == 2u8

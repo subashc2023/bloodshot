@@ -8,6 +8,8 @@ priv fn qa_usage_text() -> str {
     s.push("Options:\n")
     s.push("  --frames DIR           Scan sorted .png/.jpg/.jpeg frames in DIR\n")
     s.push("  --video FILE           Stream frames from a video file (mutually exclusive with --frames)\n")
+    s.push("  --embedded-audio       Decode and check the video's first audio track and duration (FFmpeg)\n")
+    s.push("  --scan-width N         Limit video scan width for quick checks, keeping every frame\n")
     s.push("  --fps F                Frame rate for picture QA (default 60, or video's rate for --video)\n")
     s.push("  --max-flashes N        Max flashes/s over WCAG 2.3.1 area (default 3; 25% of frame or\n")
     s.push("                         window; raw per-cell peaks can exceed N with only a warning)\n")
@@ -144,6 +146,8 @@ priv struct QaCliOptions {
     frame_paths: Vec<str> = []
     frames_dir: str = ""
     video_path: str = ""
+    embedded: bool = false
+    scan_width: Option<u32> = .None
     flash_map_out: str = ""
     flash_trace_cell: Option<(u32, u32)> = .None
     strict_peak: bool = false
@@ -178,6 +182,8 @@ priv struct QaCliOptions {
 }
 
 priv struct QaRunResults {
+    video: Option<VideoMetadata> = .None
+    duration: Option<DurationCheck> = .None
     pic_rep: Option<PictureQaReport> = .None
     flash_map: Option<FlashMapReport> = .None
     flash_trace: Option<FlashTraceReport> = .None
@@ -209,6 +215,12 @@ priv fn parse_qa_args(args: Vec<str>) -> Option<QaCliOptions> fails { Error } {
             opts.frames_dir = need_arg(args, mut i, a)?
         } else if a == "--video" {
             opts.video_path = need_arg(args, mut i, a)?
+        } else if a == "--embedded-audio" {
+            opts.embedded = true
+        } else if a == "--scan-width" {
+            let width = std.num.parse_u64(need_arg(args, mut i, a)?) ?? 0
+            if width == 0 || width > 16384 { fail err(ErrorKind.Cli, "--scan-width requires 1 to 16384 pixels") }
+            opts.scan_width = .Some(width.to_u32())
         } else if a == "--flash-map" {
             opts.flash_map_out = need_arg(args, mut i, a)?
         } else if a == "--flash-trace" {
@@ -326,6 +338,7 @@ priv fn parse_qa_args(args: Vec<str>) -> Option<QaCliOptions> fails { Error } {
 
 priv fn validate_qa_options(mut opts: QaCliOptions) needs { std.sys.Fs } fails { Error } {
     let has_video = opts.video_path.len() > 0
+    if opts.scan_width.is_some() && !has_video { fail err(ErrorKind.Cli, "--scan-width requires --video") }
     if has_video && (opts.frames_dir.len() > 0 || opts.frame_paths.len() > 0) {
         fail err(ErrorKind.Cli, "--video cannot be combined with --frames or image paths")
     }
@@ -379,6 +392,10 @@ priv fn qa_run_audio(
 ) needs { std.sys.Fs, Host } fails { Error } {
     let buf = read_wav(opts.audio_path)?
     let sr = if buf.sample_rate == 0u32 { audio.SR } else { buf.sample_rate }
+    if opts.embedded && out.video is .Some(v) {
+        let rate = if v.fps_num > 0 && v.fps_den > 0 { v.fps_num.to_f64() / v.fps_den.to_f64() } else { pic_fps }
+        out.duration = .Some(check_duration(v.duration_ns, rate, buf.frames(), sr))
+    }
     let sv = buf.samples.view_of()
     if opts.section_marks.len() > 0 {
         out.sec_reps = analyze_sections(sv, sr, opts.section_marks.view_of())
@@ -449,6 +466,7 @@ priv fn execute_qa_checks(opts: QaCliOptions) -> QaRunResults needs { std.sys.Fs
             scan_qa_frame_paths(opts)?
         }
         pic_fps = ps.fps
+        out.video = ps.video
         out.pic_rep = .Some(move ps.report)
         out.flash_map = move ps.flash_map
         out.flash_trace = move ps.flash_trace
@@ -482,6 +500,12 @@ priv fn execute_qa_checks(opts: QaCliOptions) -> QaRunResults needs { std.sys.Fs
 
 priv fn format_qa_json(opts: QaCliOptions, res: QaRunResults, passed: bool, pic_out: str, aud_out: str) -> str {
     let out: str = "{\"passed\":$passed,\"picture\":$pic_out,\"audio\":$aud_out"
+    if res.video is .Some(v) && (opts.embedded || opts.scan_width.is_some()) {
+        out.push(",\"video\":{\"width\":${v.width},\"height\":${v.height},\"frames\":${v.frame_count}}")
+    }
+    if res.duration is .Some(d) {
+        out.push(",\"duration\":{\"video_ns\":${d.video_ns},\"audio_ns\":${d.audio_ns},\"tolerance_ns\":${d.tolerance_ns},\"passed\":${d.passed}}")
+    }
     if opts.section_marks.len() > 0 && opts.audio_path.len() > 0 {
         out.push(",\"sections\":[")
         for si in 0..res.sec_reps.len() {
@@ -520,6 +544,9 @@ priv fn write_qa_text(
 ) needs { std.sys.Stdio } fails { Error } {
     if pic_out.len() > 0 { measure_stdout("$pic_out\n")? }
     if aud_out.len() > 0 { measure_stdout("$aud_out\n")? }
+    if res.duration is .Some(d) {
+        measure_stdout("duration video=${d.video_ns}ns audio=${d.audio_ns}ns tolerance=${d.tolerance_ns}ns passed=${d.passed}\n")?
+    }
     if res.seam_text.len() > 0 { measure_stdout("${res.seam_text}\n")? }
     if res.join_text.len() > 0 { measure_stdout("${res.join_text}\n")? }
     if res.flicker_rep is .Some(fr) { measure_stdout("${qa_flicker_summary(fr)}\n")? }
@@ -546,7 +573,7 @@ priv fn write_qa_text(
     if res.dialogue_snr is .Some(ds) { measure_stdout("${dialogue_snr_summary(ds)}\n")? }
 }
 
-priv fn run_qa_args(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, Host } {
+priv fn run_qa_args(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Host } {
     if args.len() == 0 {
         std.sys.Stdio.eprintln(qa_usage_text())
         return 2u8
@@ -556,6 +583,12 @@ priv fn run_qa_args(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, Hos
             measure_stdout(qa_usage_text())?
             return 0u8
         }
+        if opts.embedded && (opts.video_path.len == 0 || opts.audio_path.len > 0 || opts.frames_dir.len > 0 || opts.frame_paths.len() > 0) {
+            fail err(ErrorKind.Cli, "--embedded-audio requires --video without separate --audio or image inputs")
+        }
+        let temp = if opts.embedded { measurement_directory("movie")? } else { "" }
+        defer { if temp.len > 0 { std.sys.Fs.remove_tree(temp) ?? () } }
+        if opts.embedded { opts.audio_path = embedded_wav(opts.video_path, temp)? }
         validate_qa_options(mut opts)?
         let run = execute_qa_checks(opts)?
         let (pic_ok, pic_out) = match run.pic_rep {
@@ -570,7 +603,8 @@ priv fn run_qa_args(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, Hos
         let flicker_ok = match run.flicker_rep { .Some(fr) => flicker_passed(fr), .None => true }
         let snr_ok = match run.dialogue_snr { .Some(ds) => ds.passed, .None => true }
         let peak_ok = match run.strict_peak { .Some(sp) => sp.passed, .None => true }
-        let passed = pic_ok && aud_ok && loop_ok && flicker_ok && snr_ok && peak_ok
+        let duration_ok = match run.duration { .Some(d) => d.passed, .None => true }
+        let passed = duration_ok && pic_ok && aud_ok && loop_ok && flicker_ok && snr_ok && peak_ok
         if opts.as_json {
             measure_stdout(format_qa_json(opts, run, passed, pic_out, aud_out))?
         } else {
@@ -590,11 +624,11 @@ priv fn run_qa_args(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, Hos
 }
 
 /// Entry point invoked by `src/cli/qa.blood`.
-pub fn run_qa_cli() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Host } {
+pub fn run_qa_cli() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Host } {
     run_qa_cli_args(std.os.args())
 }
 
 /// Entry point invoked by `src/cli/bloodshot.blood` with pre-sliced arguments.
-pub fn run_qa_cli_args(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, Host } {
+pub fn run_qa_cli_args(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, Host } {
     run_qa_args(args)
 }
