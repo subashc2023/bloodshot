@@ -201,7 +201,8 @@ test "qa.video: streams synthetic ffmpeg MP4 matching --frames and rejects --vid
         assert run_qa_args(["--video", mp4.clone(), f0]) == 2u8
 
         // Movie audio is opt-in. A missing track must not silently pass the requested check.
-        assert run_qa_args(["--video", mp4.clone(), "--embedded-audio"]) == 2u8
+        assert run_qa_args(["--video", mp4.clone(), "--embedded-audio"]) == 1u8
+        assert (std.sys.Stdio.Capture.stderr_text() ?? "").contains("cannot decode the first audio track")
         assert run_qa_args(["--video", mp4.clone(), "--embedded-audio", "--audio", "a.wav"]) == 2u8
         assert run_qa_args(["--embedded-audio"]) == 2u8
         assert run_qa_args(["--scan-width", "0", "--video", mp4.clone()]) == 2u8
