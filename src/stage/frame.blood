@@ -18,6 +18,10 @@ pub const STAGE_MAX_MASKS: u64 = 64
 
 /// Mutable per-frame overlay collector lent to `Scene.draw` (reused across frames for 0 warm allocs).
 pub struct Stage {
+    /// Set only inside the painter for an animated shader map.
+    pub texture_target: Option<u64> = .None
+    /// Frame ordinal stays fixed across the taps of one exposure.
+    pub sample_frame: u64 = 0
     pub tl: CompiledTimeline
     /// Resolved output gate, with the effective tap count during capture.
     pub output: CanvasSpec
@@ -96,6 +100,10 @@ pub struct Stage {
     pub bleed_open: bool
     pub particle_queue: ParticleQueue
     pub puppets: PuppetQueue
+}
+
+pub fn Stage.painting_texture(stage: Stage, id: bloodshot.gpu.ShaderId) -> bool {
+    stage.texture_target == .Some(id.index())
 }
 
 pub fn Stage.new(move tl: CompiledTimeline) -> Stage {

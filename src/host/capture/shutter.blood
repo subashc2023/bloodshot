@@ -173,6 +173,8 @@ priv fn probe_motion_at_ns<Rig: Painter, T: ui.engine.TextSystem>(
         if probe.stage.scene3d.params.len() > 0 {
             return ProbeMotion { has_3d: true }
         }
+        // A constant stamp can show a moving canvas without changing its uniforms.
+        if uses_animated_texture(scene.shaders,probe.stage) { animated = true }
         if k == 0 {
             record_probe_snap(probe.slab.shown, probe.fb, probe.stage, mut probe.snap_base)
             copy_probe_snap(probe.snap_base, mut probe.snap_prev)

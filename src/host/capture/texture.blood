@@ -1,0 +1,98 @@
+/// Bake a crisp exposure from a Painter before playback. No path or intermediate PNG.
+namespace bloodshot
+
+pub fn render_texture<Rig: Painter>(scene: Scene<Rig>, t_ns: u64) -> RenderTexture
+    needs { ui.WindowHost, Host } fails { Error } {
+    let spec=scene.spec
+    let w=spec.width_px.to_u64()
+    let h=spec.height_px.to_u64()
+    if std.os.target_os()!=1u8 { fail err(ErrorKind.Host,"render_texture requires the Metal host") }
+    if w==0 || h==0 || w>16384 || h>16384 || w*h>33554432 || t_ns>=scene.duration_ns {
+        fail err(ErrorKind.Cli,"invalid texture dimensions or sample time")
+    }
+    let sh=open_headless_for(spec,scene.title,scene.fonts.view_of(),scene.images.view_of())?
+    if sh.host_handle()==0 { fail err(ErrorKind.Host,"failed to open headless texture surface") }
+    defer sh.close()
+    let eval=EvalHarness.for_spec(scene.tl,spec)
+    let lx=PostScratch.new()
+    let pixels=std.buf.filled<u8>(spec.frame_bytes(),0u8)
+    let out=std.buf.slice_mut<u8>(mut pixels,0,spec.frame_bytes())
+    eval_scene_frame_host_into(scene,ns_to_frame(t_ns,spec.fps),t_ns,sh.window,mut eval.stage,mut eval.slab,mut eval.scratch,mut eval.fb)
+    capture_scene_bgra(scene,spec,t_ns,mut sh,mut eval.stage,mut eval.slab,mut eval.scratch,mut eval.fb,mut lx,mut out)?
+    let digest=std.enc.hex_32(std.crypto.sha256(std.buf.slice<u8>(pixels,0,spec.frame_bytes())))
+    RenderTexture {width:w.to_u32(),height:h.to_u32(),bgra:move pixels,digest}
+}
+
+priv struct TextureSurface {
+    priv index: u64
+    priv shell: CaptureShell
+    priv eval: EvalHarness
+    priv post: PostScratch
+}
+
+priv fn animated_canvas(program:bloodshot.gpu.CustomShaderSpec) -> Option<CanvasSpec> {
+    if program.texture is .Some(map) { return map.canvas }
+    .None
+}
+
+priv fn animated_index(table:bloodshot.gpu.ShaderTable, stamp:bloodshot.gpu.ShaderInst) -> Option<u64> {
+    let bloodshot.gpu.ShaderKind.Custom {shader_id,..}=stamp.kind else {return .None}
+    if shader_id<bloodshot.gpu.SCENE_SHADER_BASE {return .None}
+    let index=(shader_id-bloodshot.gpu.SCENE_SHADER_BASE).to_u64()
+    if index>=table.programs.len() || animated_canvas(table.programs[index]).is_none() {return .None}
+    .Some(index)
+}
+
+priv fn uses_animated_texture(table:bloodshot.gpu.ShaderTable, stage:Stage) -> bool {
+    for stamp in stage.shaders {
+        if animated_index(table,stamp).is_some() {return true}
+    }
+    false
+}
+
+priv fn TextureSurface.paint<Rig: Painter>(mut target:TextureSurface, scene:Scene<Rig>, frame:u64, t_ns:u64)
+    -> u64 needs {ui.WindowHost,Host} fails {Error} {
+    let spec=target.eval.stage.output
+    eval_scene_frame_host_into(scene,frame,t_ns,target.shell.window,mut target.eval.stage,
+        mut target.eval.slab,mut target.eval.scratch,mut target.eval.fb)
+    if uses_animated_texture(scene.shaders,target.eval.stage) {
+        fail err(ErrorKind.Host,"an animated texture cannot sample itself or another animated texture")
+    }
+    if std.os.target_os()!=1u8 {fail err(ErrorKind.Host,"animated textures require Metal")}
+    if Host.canvas_texture_enter()==0 {fail err(ErrorKind.Host,"unable to select the texture canvas")}
+    defer Host.canvas_texture_leave()
+    canvas_begin(0, false, 0.0, 0u32, spec.deep, spec.trace_detail)?
+    if target.eval.stage.particle_queue.active() {target.eval.stage.particle_queue.prepare()?}
+    capture_scene_gpu_canvas(scene,CanvasCaptureSpec {spec,t_ns},mut target.shell,mut target.eval.stage,
+        mut target.eval.slab,mut target.eval.scratch,mut target.eval.fb,mut target.post)?
+    let handle=Host.shader_compile_canvas(scene.shaders.programs[target.index].source(),
+        scene.shaders.programs[target.index].entry,scene.shaders.programs[target.index].id)
+    if handle==0 {fail err(ErrorKind.Host,host_err_text(HostErrorChannel.Custom,"animated texture"))}
+    handle
+}
+
+/// Evaluate each referenced map once per exposure sample, before the parent is armed.
+/// A surface belongs to this capture shell, including its fonts, images and layout scratch.
+priv fn prepare_textures<Rig: Painter>(scene:Scene<Rig>, stage:Stage, t_ns:u64, mut sh:CaptureShell, mut post:PostScratch)
+    needs {ui.WindowHost,Host} fails {Error} {
+    post.texture_handles.clear()
+    if !uses_animated_texture(scene.shaders,stage) {return}
+    for _i in 0..scene.shaders.programs.len() {post.texture_handles.push(0)}
+    for stamp in stage.shaders {
+        let .Some(index)=animated_index(scene.shaders,stamp) else {continue}
+        if post.texture_handles[index]!=0 {continue}
+        let .Some(canvas)=animated_canvas(scene.shaders.programs[index]) else {continue}
+        let spec=CanvasSpec {fps:stage.output.fps,shutter_samples:SubSamples(1u8),shutter_deg:0u16,..canvas}
+        let slot=for i in 0..sh.textures.len() {
+            if sh.textures[i].index==index {break i}
+        } else {sh.textures.len()}
+        if slot==sh.textures.len() {
+            let shell=open_headless_for(spec,scene.title,scene.fonts.view_of(),scene.images.view_of())?
+            if shell.host_handle()==0 {fail err(ErrorKind.Host,"cannot open animated texture surface")}
+            let eval=EvalHarness.for_spec(scene.tl,spec)
+            eval.stage.texture_target=.Some(index)
+            sh.textures.push(TextureSurface {index,shell:move shell,eval:move eval,post:PostScratch.new()})
+        }
+        post.texture_handles[index]=sh.textures[slot].paint(scene,stage.sample_frame,t_ns)?
+    }
+}

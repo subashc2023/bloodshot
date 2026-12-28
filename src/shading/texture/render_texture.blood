@@ -1,0 +1,23 @@
+/// A single captured exposure or a canvas repainted at each sample of the parent film.
+namespace bloodshot
+
+pub struct RenderTexture {
+    priv width: u32
+    priv height: u32
+    priv bgra: buf<u8>
+    priv digest: str
+    priv canvas: Option<CanvasSpec> = .None
+}
+
+/// Register this map on a scene shader. In draw, branch on stage.painting_texture(id)
+/// to paint its pixels. The parent owns the shutter, timeline, frame rate and assets.
+pub fn RenderTexture.animated(spec: CanvasSpec) -> RenderTexture fails { Error } {
+    let w=spec.width_px.to_u64()
+    let h=spec.height_px.to_u64()
+    if w==0 || h==0 || w>16384 || h>16384 || w*h>33554432 ||
+        w%spec.scale.factor().to_u64()!=0 || h%spec.scale.factor().to_u64()!=0 {
+        fail err(ErrorKind.Cli,"invalid animated texture dimensions")
+    }
+    RenderTexture { width:w.to_u32(),height:h.to_u32(),bgra:std.buf.filled<u8>(0,0u8),
+        digest:"",canvas:.Some(spec) }
+}

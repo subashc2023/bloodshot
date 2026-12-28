@@ -29,6 +29,9 @@ priv fn ShaderId.at(index: u64) -> ShaderId { ShaderId { index: index.to_u32() }
 /// Registers `spec` in `bank` and returns its scene-local `ShaderId`. Fails if `entry` or `msl`
 /// is empty or `bank` already holds `SCENE_SHADER_MAX` shaders.
 pub fn ShaderTable.add(mut bank: ShaderTable, move spec: CustomShaderSpec) -> ShaderId fails { bloodshot.Error } {
+    if spec.texture is .Some(_) && spec.data_map.len > 0 {
+        fail bloodshot.err(bloodshot.ErrorKind.Host,"choose one source for texture(0)")
+    }
     if spec.entry.len == 0 || spec.msl.len == 0 {
         fail bloodshot.err(bloodshot.ErrorKind.Host, "a custom shader needs a non-empty entry point and source")
     }

@@ -92,6 +92,7 @@ pub struct CustomShaderSpec {
     /// `RGBA16Float` base plate after this `half4` stamp runs. Fails cleanly if OIDN cannot be
     /// loaded or if set on a `uchar4` stamp; ignored on non-Metal hosts.
     pub denoise: bool = false
+    pub texture: Option<bloodshot.RenderTexture> = .None
 }
 
 /// The full MSL source to compile: the shared preamble followed by the kernel.

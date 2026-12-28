@@ -81,6 +81,7 @@ priv fn eval_frame_commit<Rig: Painter, T: ui.engine.TextSystem>(
     let vh = stage.canvas.h
     let sample = Sample { frame, t_ns, vw_pt: vw, vh_pt: vh }
     stage.begin_sample(t_ns,scene.cuts)
+    stage.sample_frame=frame
     if dropped > 0 { stage.record_dropped(dropped) }
     slab.v.begin()
     slab.v.vw = vw
