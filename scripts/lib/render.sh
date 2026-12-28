@@ -4,7 +4,11 @@
 
 # Run the compiled film from the repo root and let it parse every edit.
 run_film() (
-  cd "$ROOT"
+  if [[ -n "${EXTERNAL_FILM:-}" ]]; then
+    cd "${EXTERNAL_FILM%/*}"
+  else
+    cd "$ROOT"
+  fi
   exec "$EXAMPLE_BIN" "$@"
 )
 

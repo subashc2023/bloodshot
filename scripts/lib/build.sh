@@ -14,7 +14,18 @@ resolve_example() {
   local base="${raw##*/}"
   base="${base%.blood}"
   local file="" dir="" hits=0 f
-  if [[ -f "$ROOT/$raw" ]]; then
+  EXTERNAL_FILM=""
+  if [[ "$raw" == *.blood && -f "$raw" && "$raw" != src/* ]]; then
+    file="$(cd "$(dirname "$raw")" && pwd -P)/${raw##*/}"
+    if [[ "$file" != "$ROOT/src/"* ]]; then
+      if [[ ! "$base" =~ ^[A-Za-z_][A-Za-z_0-9]*$ || ! -f "$file" ]]; then
+        echo "bloodshot: expected a .blood film with an identifier filename" >&2
+        return 2
+      fi
+      EXTERNAL_FILM="$file"
+    fi
+    hits=1
+  elif [[ -f "$ROOT/$raw" ]]; then
     file="$ROOT/$raw"
     hits=1
   elif [[ -f "$ROOT/$raw/main.blood" ]]; then
@@ -55,6 +66,11 @@ resolve_example() {
   EXAMPLE_DIR="$dir"
   EXAMPLE_ENTRY="${ns}.main"
   EXAMPLE_BIN="$ROOT/target/${base}${BIN_SUFFIX}"
+  if [[ -n "$EXTERNAL_FILM" ]]; then
+    local key
+    key="$(printf '%s' "$file" | shasum -a 256 | cut -c1-24)"
+    EXAMPLE_BIN="$ROOT/target/films/$key/${base}${BIN_SUFFIX}"
+  fi
 }
 
 # A staged source can keep its old mtime. Its status-change time still
@@ -78,7 +94,9 @@ bloodshot_inputs=("$ROOT/workspace.blood" "$ROOT/src" "$ROOT/pkg")
 # own binary while engine, pkg/, and workspace.blood edits still invalidate all
 # targets (golden keeps watching all of bloodshot_inputs).
 example_inputs() {
-  if [[ -n "${EXAMPLE_DIR:-}" ]]; then
+  if [[ -n "${EXTERNAL_FILM:-}" ]]; then
+    EXAMPLE_INPUTS=(--prune "$ROOT/src/examples" "${bloodshot_inputs[@]}" "$EXAMPLE_FILE" "$ROOT/scripts/lib/build.sh")
+  elif [[ -n "${EXAMPLE_DIR:-}" ]]; then
     EXAMPLE_INPUTS=(--prune "$ROOT/src/examples" "${bloodshot_inputs[@]}" "$EXAMPLE_DIR")
   elif [[ "${EXAMPLE_FILE:-}" == "$ROOT/src/examples/"* ]]; then
     EXAMPLE_INPUTS=(--prune "$ROOT/src/examples" "${bloodshot_inputs[@]}" "$EXAMPLE_FILE")
@@ -199,6 +217,21 @@ win_delayload_env() {
     export MSYS2_ENV_CONV_EXCL="$excl"
   fi
 }
+
+# The compiler resolves its leaf glob inside a workspace. Keep an isolated, incremental
+# mirror under target, sharing the compiler lock, so the engine source tree stays untouched.
+external_workspace() {
+  local ws="$ROOT/target/film-workspace"
+  mkdir -p "$ws/src/examples/flagship" "${EXAMPLE_BIN%/*}"
+  rsync -rc --delete --exclude=/examples "$ROOT/src/" "$ws/src/"
+  rsync -rc --delete "$ROOT/pkg/" "$ws/pkg/"
+  sed '/"tools",/d' "$ROOT/workspace.blood" > "$ws/workspace.blood"
+  # The shipped CLI and cross-example tests link the bundled lessons.
+  sed 's/, "src\/cli\/\*\.blood", "src\/bloodshot_tests.blood"//' "$ROOT/src/package.blood" > "$ws/src/package.blood"
+  cp "$EXTERNAL_FILM" "$ws/src/examples/flagship/film.blood"
+  cd "$ws"
+}
+
 compile_example() (
   cd "$ROOT"
   lock_compiler
@@ -215,6 +248,8 @@ compile_example() (
   : > "$stage/started"
   if [[ $cmd == frames ]]; then frames_workspace; fi
   win_delayload_env
+
+  if [[ -n "${EXTERNAL_FILM:-}" ]]; then external_workspace; fi
   compile_step build "$EXAMPLE_ENTRY" -o "$stage/$EXAMPLE_NAME"
   # clang and lld-link append .exe on Windows whatever -o says.
   built="$stage/$EXAMPLE_NAME"

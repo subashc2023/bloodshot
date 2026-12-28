@@ -9,6 +9,7 @@
 #   ./scripts/bloodshot list [folder] [--names]
 #   ./scripts/bloodshot warmup
 #   ./scripts/bloodshot build <example>
+#   ./scripts/bloodshot preview <example> [--at f90]   Play or pause at an editable frame
 #   ./scripts/bloodshot verify <example> [--json]
 #   ./scripts/bloodshot scout <example> [--beat NAME]
 #   ./scripts/bloodshot daylight <panorama.hdr>
@@ -285,6 +286,12 @@ case "$cmd" in
     resolve_example "${1:-}"
     compile_example
     ;;
+  preview)
+    ex="${1:-}"
+    shift || true
+    build_if_needed "$ex"
+    run_film --preview "$@"
+    ;;
   verify)
     ex="${1:-}"
     shift || true
@@ -344,6 +351,8 @@ case "$cmd" in
   help|--help|-h)
     cat <<'USAGE'
 bloodshot agent CLI
+For a standalone Blood film, pass ./path/name.blood in place of a film name.
+Builds live under target/films. Relative asset paths resolve beside the film.
 Windows: scripts\bloodshot.cmd <command> runs these same commands through Git Bash.
 
 Setup
@@ -378,6 +387,7 @@ Gate
 Films (<example> is a short name, whichever folder of src/examples/ holds it)
   ./scripts/bloodshot list [folder] [--names]     Every film by folder, one line each
   ./scripts/bloodshot build <example>             Compile it -> target/<example>
+  ./scripts/bloodshot preview <example> [--at f90]   Play or pause at an editable frame
   ./scripts/bloodshot verify <example> [--json] [--fail-fast]  Build if needed + run CPU verifier
   ./scripts/bloodshot scout <example> [--beat NAME]  CPU subject framing, motion and review picks (JSON)
   ./scripts/bloodshot daylight <panorama.hdr>        Measure sky fill, solar disk and grey-card exposure (JSON)
