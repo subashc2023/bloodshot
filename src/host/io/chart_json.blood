@@ -1,0 +1,19 @@
+/// Read a JSON snapshot during setup so the painter stays deterministic.
+namespace bloodshot
+
+priv fn chart_text(path: str) -> str needs {std.sys.Fs} fails {Error} {
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => fail err(ErrorKind.Io,"cannot open chart data '$path'")
+        std.Malformed { .. } => fail err(ErrorKind.Cli,"chart data '$path' must be UTF-8")
+    }
+}
+
+priv fn parse_chart(path: str, text: str) -> std.json.Value fails {Error} {
+    try { std.json.decode<std.json.Value>(text)? } catch {
+        std.json.Bad { at, expected, .. } => fail err(ErrorKind.Cli,"chart '$path' at byte $at expected $expected")
+    }
+}
+
+pub fn read_chart_json(path: str) -> std.json.Value needs { std.sys.Fs } fails { Error } {
+    parse_chart(path,chart_text(path)?)?
+}
