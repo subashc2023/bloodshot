@@ -305,6 +305,13 @@ case "$cmd" in
     run_inspect_or_frame "$@"
     ;;
   qa)
+    # Preserve the film launcher's movie shorthand. --video remains picture-only
+    # unless --embedded-audio is requested, including for silent previews.
+    case "${1:-}" in
+      --movie) shift; set -- --video "${1:?expected a movie path}" --embedded-audio "${@:2}" ;;
+      -*) ;;
+      *.mp4|*.mov|*.m4v|*.webm|*.mkv) set -- --video "$1" --embedded-audio "${@:2}" ;;
+    esac
     build_if_needed src/cli/qa.blood "$ROOT/target/.bin"
     exec "$EXAMPLE_BIN" "$@"
     ;;

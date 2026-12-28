@@ -395,7 +395,9 @@ USAGE
     rm -f "$wd_flag"
     # Exec inside the backgrounded shell directly (not the subshell function
     # run_film) so render_pid is the film binary itself, not a wrapper shell.
-    { cd "$ROOT" && exec "$EXAMPLE_BIN" --render "$out" ${render_flags[@]+"${render_flags[@]}"}; } &
+    render_dir="$ROOT"
+    if [[ -n "${EXTERNAL_FILM:-}" ]]; then render_dir="${EXTERNAL_FILM%/*}"; fi
+    { cd "$render_dir" && exec "$EXAMPLE_BIN" --render "$out" ${render_flags[@]+"${render_flags[@]}"}; } &
     render_pid=$!
     (
       # Background sleep and close inherited stdio so SIGTERM cancels the
