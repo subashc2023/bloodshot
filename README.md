@@ -110,6 +110,37 @@ locally via [install-toolchain.sh](scripts/install-toolchain.sh) for `macos-arm6
 `linux-x86_64`, and `linux-arm64`. To build the standalone CLI locally, see the
 [standalone CLI section](docs/setup.md#standalone-cli-macos-arm64-and-linux-x86_64).
 
+## Try the authoring features in this fork
+
+On Apple Silicon, run [setup](docs/setup.md) and try the
+[key chart](src/examples/flagship/key_chart.blood). Pause on the winning key and change
+the scores in [assets/key_chart.json](assets/key_chart.json). The stack heights, winner
+highlight and curved legend update together. Give two leaders the same score to show a tie.
+
+```sh
+./scripts/bloodshot preview key_chart --at f150
+./scripts/bloodshot verify key_chart
+./scripts/bloodshot frame key_chart f150 target/winner.png
+```
+
+The example combines [animated chart data and preview reloads](docs/chart-series.md),
+[per-sample render textures](docs/render-textures.md) and [procedural product stamps](docs/product-stamps.md).
+The texture and product effects require Metal. To draw a long connected series, use
+`Stage.strokes` to split it across canvases while keeping the frame's stroke budget.
+
+To build a standalone film on macOS, pass a path such as `./shots/intro.blood` in place
+of the example name. Use an identifier for the filename stem. The launcher stages
+the source in `target/` using rsync and resolves assets relative to the film directory.
+Output paths are relative to the caller. You can invoke the checkout directly without
+changing any installed executable.
+
+For a film with recorded audio, [trim cues and automate gain](src/audio/meter.blood)
+and then [check the delivered movie](skills/bloodshot/references/qa.md#inspect-the-decode).
+Use `qa --video target/cut.mp4 --embedded-audio --json` to require the first
+audio track and compare durations. The source wrapper also accepts
+`qa target/cut.mp4 --json` and `qa --movie target/cut.mp4 --json` for this check.
+Use `qa --video target/cut.mp4 --json` for a silent cut.
+
 ## Model and light in 3D
 
 From [Celadon](src/examples/flagship/celadon.blood), assign an OpenPBR ceramic glaze
