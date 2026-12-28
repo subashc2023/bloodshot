@@ -320,6 +320,7 @@ priv fn pv_scrub_frame(px: f32, vw: f32, total_frames: u64) -> u64 {
 @derive(Copy)
 priv struct PvScrubber {
     vw: f32, vh: f32, hud_h: f32, playing: bool, lint_clean: bool
+    live: bool = false, stale: bool = false
     cur_frame: u64, total_frames: u64, t_ns: u64
 }
 
@@ -348,8 +349,8 @@ priv fn pv_draw_scrubber(
     let tc_r = ui.Rect.new(hud_r.x + 14.0, hud_r.y + 8.0, 140.0, 16.0)
     let tc_rgb = theme.ink(ui.tokens.Ink.Text).rgb
     va_push_text(mut fb, mut bytes, tc_r, vp_all, tc, 11.0, ui.FACE_TABULAR_MONO, 0u8, tc_rgb, 255u8)
-    let badge_s = if sc.lint_clean { "LINT: CLEAN" } else { "LINT: DEFECT" }
-    let b_rgb = theme.ink(if sc.lint_clean { ui.tokens.Ink.Ok } else { ui.tokens.Ink.Danger }).rgb
+    let badge_s = if sc.stale { "LAST GOOD" } else if sc.live { "DATA LIVE" } else if sc.lint_clean { "LINT CLEAN" } else { "LINT DEFECT" }
+    let b_rgb = theme.ink(if !sc.stale && (sc.live || sc.lint_clean) { ui.tokens.Ink.Ok } else { ui.tokens.Ink.Danger }).rgb
     let b_r = ui.Rect.new(hud_r.right() - 124.0, hud_r.y + 8.0, 112.0, 16.0)
     va_push_text(mut fb, mut bytes, b_r, vp_all, badge_s, 11.0, ui.FACE_TABULAR_MONO, 2u8, b_rgb, 255u8)
 }
@@ -460,6 +461,17 @@ pub fn run_preview<Rig: Painter>(
     spec: CanvasSpec,
     verify_cfg: VerifyConfig,
 ) needs { std.sys.Fs, std.sys.Clock, ui.WindowHost, Host, TextHost } fails { Error } {
+    preview_at(scene,spec,verify_cfg,"0ms")?
+}
+
+priv fn preview_at<Rig: Painter>(
+    scene: Scene<Rig>, spec: CanvasSpec, verify_cfg: VerifyConfig, at: str,
+) needs { std.sys.Fs, std.sys.Clock, ui.WindowHost, Host, TextHost } fails { Error } {
+    let live = ChartPreview<Rig> {}
+    chart_preview(scene, mut live)
+    let changed=false
+    let start=parse_time_ns(at,spec.fps)?
+    if start>=scene.duration_ns {fail err(ErrorKind.Cli,"preview time outside the film")}
     let vw = spec.logical_w(); let vh = spec.logical_h(); let hud_h: f32 = 44.0
     let total_frames = total_frames_for(scene.duration_ns, spec.fps)
     let lint_clean = verify_with_spec(scene, spec, SfText {}, verify_cfg)?.clean()
@@ -480,7 +492,7 @@ pub fn run_preview<Rig: Painter>(
         32, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 },
     )
     let st = PreviewKeyState {
-        playing: total_frames > 1, last_tick_ns: std.sys.Clock.now(),
+        cur_frame:ns_to_frame(start,spec.fps), playing: total_frames > 1 && at=="0ms", last_tick_ns: std.sys.Clock.now(),
         scene_dirty: true, ui_dirty: true, post_fresh: post.fresh,
     }
     let open = true; let accum_ns: u64 = 0; let step_ns = frame_step_ns(spec.fps)
@@ -612,14 +624,32 @@ pub fn run_preview<Rig: Painter>(
         st.last_tick_ns = now
         let holding = drag is .Orbit && moved_max >= 4.0
         if holding { orbit_keep_alive(mut st.orbit, now) }
+        try {
+            if live.films.len()>0 && refresh_chart(mut live.watch,mut live.films[0],now)? {
+                // Reset layout probes as well as GPU pixels, including at a paused frame.
+                stage=Stage.for_spec(scene.tl.clone(),spec)
+                lx=PostScratch.new()
+                post.fresh=false
+                st.scene_dirty=true
+                changed=true
+                st.last_tick_ns=std.sys.Clock.now()
+                ann_set_toast(mut st.ann,"Chart updated",st.last_tick_ns)
+            }
+        } catch {
+            Error {detail,..}=>{
+                ann_set_toast(mut st.ann,"Keeping previous chart. $detail",now)
+                st.ui_dirty=true
+            }
+        }
         if orbit_tick_settle_once(mut st.orbit, now, holding) { st.scene_dirty = true; post.fresh = false }
         if ann_tick_toast(mut st.ann, now) { st.ui_dirty = true }
         if !st.scene_dirty && !st.ui_dirty && pending_png.is_none() { continue }
 
+        let current: view Scene<Rig> = current_chart(scene,live)
         let t_ns = frame_to_ns(st.cur_frame, spec.fps)
         if st.scene_dirty || !scene_is_post {
             stage.scene3d.capture_view = orbit_view(st.orbit)
-            eval_scene_frame_host_into(scene, st.cur_frame, t_ns, sh, mut stage, mut slab, mut eval_scratch, mut fb)
+            eval_scene_frame_host_into(current, st.cur_frame, t_ns, sh, mut stage, mut slab, mut eval_scratch, mut fb)
             has_3d = stage.scene3d.params.len() >= CAM_WORDS
             if has_3d {
                 boom_radius = scene3d_boom_radius(stage.scene3d)
@@ -629,7 +659,7 @@ pub fn run_preview<Rig: Painter>(
             scene_is_post = stage.needs_gpu_post()
             if scene_is_post {
                 preview_post_frame(
-                    scene, spec, st.cur_frame, t_ns, mut twin, mut sh, mut stage, mut slab, mut eval_scratch, mut fb, mut lx, mut post,
+                    current, spec, st.cur_frame, t_ns, mut twin, mut sh, mut stage, mut slab, mut eval_scratch, mut fb, mut lx, mut post,
                 )?
             } else { bind_video_samples(mut sh, 0, stage.videos.view_of())? }
         } else {
@@ -640,7 +670,8 @@ pub fn run_preview<Rig: Painter>(
             spec.theme, vw, vh, ui.Rect.new(0.0, 0.0, vw, vh), ui.Rect.zero(), has_3d, cached_cam, st.orbit, st.ann, mut fb,
             mut slab.v.decl.bytes,
         )
-        let sc = PvScrubber { vw, vh, hud_h, playing: st.playing, lint_clean, cur_frame: st.cur_frame, total_frames, t_ns }
+        let sc = PvScrubber { vw, vh, hud_h, playing: st.playing, lint_clean, live:changed,
+            stale:live.watch.unavailable || live.watch.rejected.is_some(), cur_frame: st.cur_frame, total_frames, t_ns }
         pv_draw_scrubber(spec.theme, sc, mut fb, mut slab.v.decl.bytes)
         copy_fb_into(fb, mut sh.core.fb)
         let _ = sh.flush(slab.v.decl.bytes.view_of(), ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Open }, st.playing)

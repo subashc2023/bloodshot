@@ -1,0 +1,141 @@
+/// Quantitative series for animated graphics. Parse once before drawing. JSON objects preserve
+/// their source order, or pass a list of keys to bind columns explicitly. Gaps remain distinct
+/// from zero. Arrays of samples are averaged before conversion to chart units.
+namespace bloodshot
+
+pub struct ChartSeries {
+    pub labels: Vec<str> = []
+    pub values: Vec<Option<f64>> = []
+    pub gaps: Vec<str> = []
+}
+
+pub struct ChartOptions {
+    /// With a field, read each object's named scalar or sample array.
+    pub field: str = ""
+    pub scale: f64 = 1.0
+    pub missing: Vec<str> = []
+}
+
+@derive(Copy)
+pub struct ChartMotion {
+    pub start_ns: u64 = 0
+    pub duration_ns: u64
+    pub stagger_ns: u64 = 0
+    pub ease: Ease = .QuartOut
+}
+
+priv fn chart_number(v: std.json.Value, label: str) -> f64 fails { Error } {
+    let txt = match v {
+        .Number { value } => value.text.clone()
+        .Str { value } => value.clone()
+        _ => fail err(ErrorKind.Cli, "chart '$label' needs a numeric value")
+    }
+    let n = try { std.num.parse_f64(txt)? } catch {
+        std.Malformed { .. } => fail err(ErrorKind.Cli, "chart '$label' has invalid number '$txt'")
+    }
+    if !std.f64.is_finite(n) { fail err(ErrorKind.Cli, "chart '$label' must be finite") }
+    n
+}
+
+priv fn ChartSeries.insert(mut series: ChartSeries, label: str, v: std.json.Value, options: ChartOptions) fails { Error } {
+    series.labels.push(label.clone())
+    let cell = if options.field.len > 0 && v is .Object { .. } {
+        try { v.get(options.field)? } catch {
+            NotFound => fail err(ErrorKind.Cli, "chart '$label' needs field '${options.field}'")
+        }
+    } else { v.clone() }
+    if cell is .Null {
+        series.values.push(.None)
+        series.gaps.push("")
+        return
+    }
+    if cell is .Str { value } {
+        for code in options.missing {
+            if code == value {
+                series.values.push(.None)
+                series.gaps.push(code.clone())
+                return
+            }
+        }
+    }
+    if options.field.len > 0 && !(v is .Object { .. }) {
+        fail err(ErrorKind.Cli, "chart '$label' needs field '${options.field}'")
+    }
+    let mean = if cell is .List { items } {
+        if items.len()==0 { fail err(ErrorKind.Cli, "chart '$label' has no samples") }
+        let total = 0.0f64
+        for i in 0..items.len() { total += chart_number(items.get(i),label)? }
+        total/items.len().to_f64()
+    } else { chart_number(cell,label)? }
+    let n = mean * options.scale
+    if !std.f64.is_finite(n) { fail err(ErrorKind.Cli, "chart '$label' out of range") }
+    series.values.push(.Some(n))
+    series.gaps.push("")
+}
+
+/// Empty keys select the entire JSON object. Supplying keys selects and orders the series.
+pub fn ChartSeries.bind(row: std.json.Value, keys: [str], options: ChartOptions) -> ChartSeries fails { Error } {
+    let out = ChartSeries {}
+    let std.json.Value.Object { keys: labels, values } = row else {
+        fail err(ErrorKind.Cli,"chart row must be a JSON object")
+    }
+    if keys.len == 0 {
+        for j in 0..labels.len() { out.insert(labels.get(j),values.get(j),options)? }
+    } else {
+        for label in keys {
+            let cell = try { row.get(label)? } catch {
+                NotFound => fail err(ErrorKind.Cli,"missing chart column '$label'")
+            }
+            out.insert(label,cell,options)?
+        }
+    }
+    if out.values.len() == 0 { fail err(ErrorKind.Cli,"empty chart row") }
+    out
+}
+
+/// First extreme in display order. Compare values against the result to mark all ties.
+pub fn ChartSeries.best(series: ChartSeries, lower: bool) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..series.values.len() {
+        if series.values[i] is .Some(n) {
+            if found is .Some(j) {
+                let prev = series.values[j] ?? n
+                if lower && n>=prev || !lower && n<=prev { continue }
+            }
+            found = .Some(i)
+        }
+    }
+    found
+}
+
+/// Reveal from the zero baseline, with independent deterministic delays for each bar.
+/// Positive ceiling is explicit so multiple rows or charts can share a scale.
+pub fn ChartSeries.bar(series: ChartSeries, i: u64, ceiling: f64, t_ns: u64, motion: ChartMotion) -> Option<f32> {
+    if !(ceiling>0.0) || !std.f64.is_finite(ceiling) || i>=series.values.len() { return .None }
+    let .Some(n) = series.values[i] else { return .None }
+    if t_ns < motion.start_ns { return .Some(0.0) }
+    let elapsed = t_ns-motion.start_ns
+    if i>0 && motion.stagger_ns > elapsed/i { return .Some(0.0) }
+    let age = elapsed - i*motion.stagger_ns
+    let progress = if age>=motion.duration_ns { 1.0 } else { curve_window(age,0,motion.duration_ns,motion.ease) }
+    let fraction = (n / ceiling).to_f32() * progress
+    if std.f32.is_finite(fraction) { .Some(fraction) } else { .None }
+}
+
+test "chart: order, sample mean, explicit gaps, ties, zero and deterministic seeks" {
+    let doc = std.json.decode<std.json.Value>("{\"a\":{\"s\":[0.12,0.14]},\"z\":\"×\",\"b\":{\"s\":0.13}}")?
+    let s = ChartSeries.bind(doc,["b","z","a"],ChartOptions {field:"s", scale:1000.0,missing:["×"]})?
+    assert s.labels[0]=="b" && s.gaps[1]=="×" && s.best(true)==.Some(0)
+    let nested = std.json.decode<std.json.Value>("{\"a\":{\"s\":null},\"b\":{\"s\":\"×\"},\"c\":{\"s\":0}}")?
+    let g = ChartSeries.bind(nested, [], ChartOptions { field: "s", missing: ["×"] })?
+    assert g.values[0].is_none() && g.gaps[1] == "×" && g.best(true) == .Some(2)
+    let motion = ChartMotion { duration_ns: ms(100), stagger_ns: ms(50), ease:.Linear }
+    assert s.bar(2,260.0,ms(200),motion)==.Some(0.5)
+    assert s.bar(2,260.0,ms(150),motion)==.Some(0.25)
+    assert s.bar(1,260.0,ms(100),motion) is .None
+    let row = std.json.decode<std.json.Value>("{\"a\":null,\"b\":0,\"c\":\"0.45\"}")?
+    let v = ChartSeries.bind(row,[],ChartOptions {})?
+    assert v.best(true)==.Some(1) && v.best(false)==.Some(2)
+    assert (try ChartSeries.bind(row,["unknown"],ChartOptions {})) is .Err(_)
+    assert (try ChartSeries.bind(doc,[],ChartOptions {})) is .Err(_)
+}
