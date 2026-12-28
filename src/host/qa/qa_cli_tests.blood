@@ -2,7 +2,7 @@
 namespace bloodshot
 
 test "qa.cli: validates args and emits JSON for audio and PNG frame sequences" {
-    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemEnv, Host } {
+    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, Host } {
         let (pid, nonce) = std.sys.Fs.temp_seed("qa-cli")
         let root = "target/qa-cli-test-${pid}-${nonce}"
         std.sys.Fs.make_dir_all(root)?

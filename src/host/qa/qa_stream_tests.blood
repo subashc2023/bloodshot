@@ -49,7 +49,7 @@ priv fn stream_json_u64(v: std.json.Value) -> u64 {
 }
 
 test "qa.flash_diag: --flash-map highlights flashing corner and --flash-trace records exact transitions" {
-    provide { std.sys.Stdio.Capture, std.sys.SystemFs, Host } {
+    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, Host } {
         let (pid, nonce) = std.sys.Fs.temp_seed("qa-flash-diag")
         let root = "target/qa-flash-diag-${pid}-${nonce}"
         let flavor = std.path.host_flavor()
@@ -147,7 +147,7 @@ test "qa.flash_diag: --flash-map highlights flashing corner and --flash-trace re
 }
 
 test "qa.video: streams synthetic ffmpeg MP4 matching --frames and rejects --video + --frames" {
-    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemProcess, Host } {
+    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, Host } {
         let (pid, nonce) = std.sys.Fs.temp_seed("qa-video")
         let root = "target/qa-video-${pid}-${nonce}"
         let flavor = std.path.host_flavor()
@@ -200,6 +200,27 @@ test "qa.video: streams synthetic ffmpeg MP4 matching --frames and rejects --vid
         let f0 = std.path.join_in(flavor, dec_dir, "f000.png")
         assert run_qa_args(["--video", mp4.clone(), f0]) == 2u8
 
+        // Movie audio is opt-in. A missing track must not silently pass the requested check.
+        assert run_qa_args(["--video", mp4.clone(), "--embedded-audio"]) == 1u8
+        assert (std.sys.Stdio.Capture.stderr_text() ?? "").contains("cannot decode the first audio track")
+        assert run_qa_args(["--video", mp4.clone(), "--embedded-audio", "--audio", "a.wav"]) == 2u8
+        assert run_qa_args(["--embedded-audio"]) == 2u8
+        assert run_qa_args(["--scan-width", "0", "--video", mp4.clone()]) == 2u8
+        let muxed = std.path.join_in(flavor, root, "short audio.mp4")
+        let mux = std.sys.command("ffmpeg")
+        mux.args = ["-v", "error", "-nostdin", "-i", mp4.clone(), "-f", "lavfi", "-i",
+            "anullsrc=r=48000:cl=stereo:d=0.2", "-c:v", "copy", "-c:a", "aac", muxed.clone()]
+        let mux_result = std.sys.Process.run_status(mux)?
+        assert mux_result.status is std.sys.Exit.Code { code: 0u8 }
+        std.sys.Stdio.Capture.clear_stdout()
+        assert run_qa_args(["--video", muxed, "--embedded-audio", "--scan-width", "32", "--json"]) == 1u8
+        let delivery = assert_no_nan_json(std.sys.Stdio.Capture.stdout_text() ?? "")?
+        assert stream_json_u64(delivery.get("video")?.get("width")?) == 64
+        assert stream_json_u64(delivery.get("picture")?.get("width")?) == 32
+        assert stream_json_u64(delivery.get("picture")?.get("frames")?) == 12
+        assert !(delivery.get("audio")? is .Null)
+        assert std.json.encode(delivery.get("duration")?.get("passed")?) == "false"
+
         // Run --video (without --fps, proving exact metadata rate 20 fps is preserved).
         std.sys.Stdio.Capture.clear_stdout()
         std.sys.Stdio.Capture.clear_stderr()
@@ -236,7 +257,7 @@ test "qa.video: streams synthetic ffmpeg MP4 matching --frames and rejects --vid
 }
 
 test "qa.sync: reports exact signed cut-to-onset offsets and clean nulls on 0-cut/silence" {
-    provide { std.sys.Stdio.Capture, std.sys.SystemFs, Host } {
+    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, Host } {
         let (pid, nonce) = std.sys.Fs.temp_seed("qa-sync")
         let root = "target/qa-sync-${pid}-${nonce}"
         let flavor = std.path.host_flavor()
@@ -469,7 +490,7 @@ priv fn write_single_cell_flash_seq(
 }
 
 test "qa.strict_peak: single-cell 3/s warns by default and fails with --strict-peak; 2/s passes both" {
-    provide { std.sys.Stdio.Capture, std.sys.SystemFs, Host } {
+    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, Host } {
         let (pid, nonce) = std.sys.Fs.temp_seed("qa-strict-peak")
         let root = "target/qa-strict-peak-${pid}-${nonce}"
         let flavor = std.path.host_flavor()
@@ -608,7 +629,7 @@ priv fn encode_hold_fixture(
 
 priv fn run_video_hold_qa(
     video_path: str, hold: Option<str>,
-) -> (u8, std.json.Value) needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Fs, Host } fails { std.json.Bad } {
+) -> (u8, std.json.Value) needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Fs, std.sys.Env, std.sys.Process, Host } fails { std.json.Bad } {
     std.sys.Stdio.Capture.clear_stdout()
     std.sys.Stdio.Capture.clear_stderr()
     let rc = match hold {
@@ -620,7 +641,7 @@ priv fn run_video_hold_qa(
 }
 
 test "qa.video: --hold matches actual VFR presentation timestamps instead of average fps" {
-    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemProcess, Host } {
+    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, Host } {
         let (pid, nonce) = std.sys.Fs.temp_seed("qa-vfr-hold")
         let root = "target/qa-vfr-hold-${pid}-${nonce}"
         let flavor = std.path.host_flavor()

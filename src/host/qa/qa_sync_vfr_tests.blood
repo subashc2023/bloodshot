@@ -32,7 +32,7 @@ priv fn write_transient_wav(
 
 priv fn run_video_sync_qa(
     video_path: str, wav_path: str,
-) -> (u8, std.json.Value) needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Fs, Host } fails { std.json.Bad } {
+) -> (u8, std.json.Value) needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Fs, std.sys.Env, std.sys.Process, Host } fails { std.json.Bad } {
     std.sys.Stdio.Capture.clear_stdout()
     std.sys.Stdio.Capture.clear_stderr()
     let rc = run_qa_args(["--video", video_path.clone(), "--sync", wav_path.clone(), "--json"])
@@ -42,7 +42,7 @@ priv fn run_video_sync_qa(
 
 priv fn run_video_cues_qa(
     video_path: str, wav_path: str, cues: str,
-) -> (u8, std.json.Value) needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Fs, Host } fails { std.json.Bad } {
+) -> (u8, std.json.Value) needs { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Fs, std.sys.Env, std.sys.Process, Host } fails { std.json.Bad } {
     std.sys.Stdio.Capture.clear_stdout()
     std.sys.Stdio.Capture.clear_stderr()
     let rc = run_qa_args([
@@ -56,7 +56,7 @@ priv fn run_video_cues_qa(
 }
 
 test "qa.video: --sync matches actual VFR presentation timestamps instead of average fps" {
-    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemProcess, Host } {
+    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, Host } {
         let (pid, nonce) = std.sys.Fs.temp_seed("qa-vfr-sync")
         let root = "target/qa-vfr-sync-${pid}-${nonce}"
         let flavor = std.path.host_flavor()
@@ -120,7 +120,7 @@ test "qa.video: --sync matches actual VFR presentation timestamps instead of ave
 }
 
 test "qa.video: --cues matches actual VFR presentation timestamps instead of average fps" {
-    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemProcess, Host } {
+    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, Host } {
         let (pid, nonce) = std.sys.Fs.temp_seed("qa-vfr-cues")
         let root = "target/qa-vfr-cues-${pid}-${nonce}"
         let flavor = std.path.host_flavor()

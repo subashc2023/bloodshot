@@ -89,7 +89,7 @@ test "image.flash_limit: clean sequence (static, smooth pan, single cut) is byte
 }
 
 test "image.flash_limit: damps 8 Hz general and 6 Hz saturated-red strobes, passes qa --strict-peak, feathers smoothly" {
-    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemEnv, Host } {
+    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, Host } {
         let (pid, nonce) = std.sys.Fs.temp_seed("flash-lim-strobe")
         let root = "target/flash-lim-strobe-${pid}-${nonce}"
         let flavor = std.path.host_flavor()
@@ -412,7 +412,7 @@ priv fn count_vacated_ghosts(
 }
 
 test "image.flash_limit: --mode contrast leaves zero ghost trail on moving bright bar and dot" {
-    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemEnv, Host } {
+    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, Host } {
         let (pid, nonce) = std.sys.Fs.temp_seed("flash-lim-motion")
         let root = "target/flash-lim-motion-${pid}-${nonce}"
         let flavor = std.path.host_flavor()
@@ -510,7 +510,7 @@ test "image.flash_limit: --mode contrast leaves zero ghost trail on moving brigh
 }
 
 test "image.flash_limit: --mode contrast damps full-frame and localized 8-bit/16-bit strobes and keeps clean frames identical" {
-    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemEnv, Host } {
+    provide { std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, Host } {
         let (pid, nonce) = std.sys.Fs.temp_seed("flash-lim-con")
         let root = "target/flash-lim-con-${pid}-${nonce}"
         let flavor = std.path.host_flavor()
