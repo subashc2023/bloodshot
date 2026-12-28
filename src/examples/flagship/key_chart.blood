@@ -1,0 +1,108 @@
+/// A three-column study. Save assets/key_chart.json while the preview is open.
+/// Every surface, including the print on the winning key, comes from Blood.
+namespace bloodshot.key_chart
+
+priv const WHITE:ui.Color=ui.Color.srgb(247u8,246u8,242u8,1.0)
+priv const BLACK:ui.Color=ui.Color.srgb(0u8,0u8,0u8,1.0)
+priv const ORANGE:ui.Color=ui.Color.srgb(255u8,92u8,39u8,1.0)
+
+priv fn label(mut v:ui.View<bloodshot.PreviewMsg>,mut s:bloodshot.Stage,id:str,word:str,x:f32,y:f32,size:f32,color:ui.Color){
+    let style=bloodshot.TypeStyle.new(size,ui.FACE_BOLD,color).tracking(-0.035)
+    s.type_line(mut v, id, word, bloodshot.StyledTextSpec { x: x - 0.5 * style.width(word), y, style })
+}
+
+priv struct Chart {
+    pub printed:bloodshot.gpu.ShaderId
+    pub solid:bloodshot.gpu.ShaderId
+    pub series:bloodshot.ChartSeries
+    pub winner:u64
+    pub legend:str
+}
+
+priv fn dial(r:Chart,sample:bloodshot.Sample,mut s:bloodshot.Stage,mut v:ui.View<bloodshot.PreviewMsg>){
+    let style=v.style(ui.Style {bg:.Some(BLACK)})
+    v.stack("paper",ui.Box {style,w:ui.Sizing.Fill,h:ui.Sizing.Fill}){mut v=>
+        let turn=6.2831853*bloodshot.secs(sample.t_ns)/4.0
+        v.canvas("dial",ui.Size {w:256.0,h:256.0}){mut c,_=>
+            let center=ui.canvas.Pt.new(128.0,128.0)
+            c.arc(center,78.0,-1.5707963,-1.5707963+turn,ui.canvas.StrokeStyle {width:5.0,ink:WHITE,caps:ui.CAP_ROUND})
+            let x=128.0+78.0*std.f32.sin(turn)
+            let y=128.0-78.0*std.f32.cos(turn)
+            c.line(ui.canvas.Pt.new(x-0.02,y),ui.canvas.Pt.new(x+0.02,y),ui.canvas.StrokeStyle {width:13.0,ink:WHITE,caps:ui.CAP_ROUND})
+        }
+        label(mut v,mut s,"winner",r.legend,128.0,69.0,98.0,WHITE)
+    }
+}
+
+impl bloodshot.Painter for Chart {
+    fn draw(r:Chart,sample:bloodshot.Sample,mut s:bloodshot.Stage,mut v:ui.View<bloodshot.PreviewMsg>){
+        if s.painting_texture(r.printed) {dial(r,sample,mut s,mut v);return}
+        let t=sample.t_ns
+        let style=v.style(ui.Style {bg:.Some(BLACK)})
+        v.stack("chart",ui.Box {style,w:ui.Sizing.Fill,h:ui.Sizing.Fill}){mut v=>
+            let turn=bloodshot.curve_window(t,0,bloodshot.ms(3400),.QuintOut)
+            let lift=bloodshot.snap_window(t,bloodshot.ms(1100),bloodshot.ms(550))
+            let lens=bloodshot.gpu.ProductLens {azimuth:-0.69+0.48*turn,elevation:0.77+0.17*lift,field:1.76,ground:[0.0;3]}
+            let key=bloodshot.gpu.KeycapSpec {lens,lift:0.17*lift}
+            s.shader(ui.Rect.new(0.0,80.0,400.0,384.0),key.stamp(r.printed),0.0,1.0)
+            let max=r.series.values[r.winner]??1.0
+            for i in 0..3{
+                let x=485.0+173.0*i.to_f32()
+                let rise=r.series.bar(i,max,t,bloodshot.ChartMotion {start_ns:bloodshot.ms(200),duration_ns:bloodshot.ms(1200),stagger_ns:bloodshot.ms(100)})??0.0
+                let hot=r.series.values[i]==r.series.values[r.winner]
+                let paint:[f32;3]=if hot {[1.0,0.084,0.007]}else{[0.35,0.4,0.44]}
+                let view=bloodshot.gpu.ProductLens {paint,ground:[0.0;3],field:2.0,azimuth:-0.14,elevation:0.34}
+                let stack=bloodshot.gpu.ChipStackSpec {count:19.0*rise,focus_height:.Some(0.87),lens:view,twist:0.012}
+                s.shader(ui.Rect.new(x-85.0,125.0,170.0,267.0),stack.stamp(r.solid),0.0,1.0)
+            }
+            s.layer_begin(v,bloodshot.gpu.LayerTransform.identity())
+            label(mut v,mut s,"heading","Points per round",653.0,52.0,35.0,WHITE)
+            for i in 0..3{
+                let x=485.0+173.0*i.to_f32()
+                let word=r.series.labels[i]
+                let value=bloodshot.measure.fmt_f(r.series.values[i]??0.0,0u32)
+                label(mut v,mut s,"score$i","$word   $value",x,412.0,26.0,if r.series.values[i]==r.series.values[r.winner] {ORANGE}else{WHITE})
+            }
+            s.layer_end(v)
+        }
+    }
+}
+
+priv fn scores(r:Chart,raw:std.json.Value)->Chart fails {bloodshot.Error}{
+    let series=bloodshot.ChartSeries.bind(raw,["A","B","C"],bloodshot.ChartOptions {})?
+    for cell in series.values{
+        let n=cell??-1.0
+        if n<0.0 || n>9999.0 || n!=std.f64.floor(n) {fail bloodshot.err(bloodshot.ErrorKind.Cli,"points must be integers from 0 to 9999")}
+    }
+    let winner=series.best(false)??0
+    let ties:u64=0
+    for cell in series.values {if cell==series.values[winner]{ties+=1}}
+    let legend=if ties>1 {"="}else{series.labels[winner].clone()}
+    Chart {printed:r.printed,solid:r.solid,series:move series,winner,legend}
+}
+
+priv fn bind(move r:Chart,move raw:std.json.Value)->Result<Chart,bloodshot.Error>{
+    try scores(r,raw)
+}
+
+priv fn scene()->bloodshot.Scene<Chart> needs {std.sys.Fs} fails {bloodshot.Error}{
+    let seq=bloodshot.Seq.new()
+    let _=seq.beat("Build")
+    seq.seek(bloodshot.ms(4000))
+    let spec=bloodshot.CanvasSpec {shutter_samples:bloodshot.SubSamples(1u8),..bloodshot.CanvasSpec.hd1080p60()}
+    let print=bloodshot.RenderTexture.animated(bloodshot.CanvasSpec {width_px:bloodshot.EvenPx(512u32),height_px:bloodshot.EvenPx(512u32),..spec})?
+    let shaders=bloodshot.gpu.ShaderTable {}
+    let printed=shaders.add(bloodshot.gpu.product_shader(.Some(move print)))?
+    let solid=shaders.add(bloodshot.gpu.product_shader(.None))?
+    let film=bloodshot.Scene<Chart>{title:"Key chart",duration_ns:bloodshot.ms(4000),tl:seq.compile_timeline()?,
+        rig:Chart {printed,solid,series:bloodshot.ChartSeries {},winner:0,legend:""},spec,shaders:move shaders,audio:[]}
+    film.watch_chart("assets/key_chart.json",bind)?
+    move film
+}
+
+pub fn main()->u8{
+    provide {bloodshot.FilmHost}{
+        try {bloodshot.run_cli(scene()?)}
+        catch {e=>{std.sys.Stdio.eprintln(e.detail);1u8}}
+    }
+}

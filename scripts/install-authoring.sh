@@ -40,7 +40,7 @@ if [[ -x "$signed" && ! -L "$signed" ]]; then
     case "${1:-}" in
         help|--help|-h)
             "$signed" --help
-            printf '\nFilm authoring\n  bloodshot preview ./film.blood --at f90\n  bloodshot verify ./film.blood\n  bloodshot frame ./film.blood f90 still.png\n  bloodshot render ./film.blood movie.mp4\n  bloodshot qa movie.mp4 --json\n  bloodshot authoring-help\n'
+            printf '\nFilm authoring\n  bloodshot preview ./film.blood --at f90\n  bloodshot verify ./film.blood\n  bloodshot frame ./film.blood f90 still.png\n  bloodshot render ./film.blood movie.mp4\n  bloodshot qa --video movie.mp4 --embedded-audio --json\n  bloodshot authoring-help\n'
             exit 0 ;;
         build|preview|verify|params|inspect|frame|scout|proof|strip|beats|golden|render|qa|list|catalog|load|edit|lint|frames|lab|diff|review|flow|state-diff|test|dag|static|check|pictures|setup|warmup|sync|authoring-help|still) ;;
         *)
